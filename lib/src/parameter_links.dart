@@ -9,8 +9,10 @@ import 'link_campaign.dart';
 /// `https://<host>/?link=…`, which the owner switches on per application in
 /// the dashboard. Pass it as `Strybok(parameterLinks: …)`.
 ///
-/// Without it the SDK accepts only links whose path is a single slug and sends
-/// nothing of the query but the `utm_*` values, exactly as before.
+/// Without it the SDK accepts only tapped links whose path is a single slug
+/// and sends nothing of the query but the `utm_*` values, exactly as before.
+/// A deferred link (restored after an install) can be a path link or a long
+/// link with or without it.
 @immutable
 class ParameterLinks {
   /// [payloadKeys] is `parameterLinks.payloadKeys` of the integration guide
@@ -94,6 +96,10 @@ const _reservedFiles = {
 /// escapes: the path is sent as received or not at all. Of the query only the
 /// [payloadKeys] (and for a long link `link`, `apn` and `ibi`) and the `utm_*`
 /// values are sent; nothing else of the query and never the fragment.
+///
+/// Whether the result is `null` does not depend on [payloadKeys]. The
+/// deferred-link checks call it without keys, with or without the option
+/// (decision 0045).
 String? parameterLinkLookup(String url, Set<String> allowedHosts, List<String> payloadKeys) {
   if (!_startsWithAscii(url, 'https://')) return null;
   var end = url.length;

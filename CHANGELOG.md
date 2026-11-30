@@ -1,3 +1,40 @@
+## 0.5.0
+
+- Deferred links of links without an API call (decision 0045). The server now restores path
+  links and Firebase long links after an install too, not only stored links, and the SDK accepts
+  them **with or without `parameterLinks`**. The `url` of a redeem or match answer, and a link
+  pasted on iOS (`redeemPastedLink`), is a link of the app when it is a slug, a route path such
+  as `/product/42` or a long link `/?link=…` on one of `allowedHosts`, by the same rules as a
+  tapped link with the option. Both are read from the string as written, never through
+  `Uri.parse`: reserved paths such as `/favicon.ico`, `//`, `.` and `..` segments (which
+  `Uri.parse` used to remove), other hosts and `http` are refused.
+- Of a pasted link only the click id is sent, as before: the first `strybok_click` of the URL's
+  own query. For a long link that is a parameter next to `link`, never one inside the deep link.
+- Delivery is unchanged: `uri` is the answer's `url`, and the route, payload and campaign are the
+  answer's, never read from the URL. Without the option these links arrive only after an
+  install: tapped, a path of several segments or a long link is still dropped without a request.
+- Versions before 0.5.0 deliver only deferred links of one segment. On Android a restored path
+  link of several segments or a long link ends in `failed` (its code is used up); on iOS such a
+  pasted link is `notOurs` and nothing is sent.
+- Nothing else changes: the same requests and statuses, and tapped links are handled exactly as
+  in 0.4.0.
+- Covered by unit tests only, with fake sources and a stub transport. Never run on a device or
+  against the production API.
+- `createLink` sends an `Idempotency-Key` (decision 0037): a random UUID v4 (`Random.secure()`),
+  made once per call and sent as a quoted string with every attempt of that call — the first one
+  and each retry — and with no other request. A retry that reaches the service while the first
+  attempt still runs, or after its answer was lost, gets the link of that attempt instead of a
+  second one.
+- `409 IDEMPOTENCY_KEY_IN_USE` (an earlier attempt of the call still runs) is retried like a
+  5xx: it counts against `maxRetries`, and the pause before the next attempt is the usual one or
+  the answer's `Retry-After` when that is longer, at most 5 seconds. When the attempts run out
+  the error is `StrybokServerException` with `statusCode` 409. A 409 with another code is still
+  not retried.
+- `422 IDEMPOTENCY_KEY_REUSED` (one key with two different bodies, which the SDK never sends) is
+  a `StrybokValidationException` with the service's message, not retried.
+- Covered by `flutter test` with a mock HTTP client only. Never run on a device or against the
+  production API.
+
 ## 0.4.0
 
 - Links without an API call, optional and off by default: the new `parameterLinks` option

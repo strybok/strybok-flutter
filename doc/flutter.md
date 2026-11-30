@@ -5,7 +5,7 @@ The `strybok` package receives verified HTTPS links through the
 route a link stands for, and hands your app each link exactly once.
 
 > **Status:** early release (0.x), published on [pub.dev](https://pub.dev/packages/strybok). This
-> guide describes 0.4.0, which may be newer than the version on pub.dev.
+> guide describes 0.5.0, which may be newer than the version on pub.dev.
 > Covered by unit and widget tests; not yet verified on physical devices
 > (see the [manual test plan](./manual-test-plan.md)).
 >
@@ -38,7 +38,7 @@ Or add it to `pubspec.yaml` yourself:
 
 ```yaml
 dependencies:
-  strybok: ^0.4.0
+  strybok: ^0.5.0
 ```
 
 The source is at [github.com/strybok/strybok-flutter](https://github.com/strybok/strybok-flutter).
@@ -200,7 +200,11 @@ accept one.
 `createLink` runs only when you call it. It is not part of `initialize()`, needs no
 `allowedHosts`, and works before or without `initialize()`. Asking again with the same content
 returns the same link, so the SDK retries timeouts, network errors and 5xx answers with the
-usual `timeout`, `maxRetries` and `retryDelay`.
+usual `timeout`, `maxRetries` and `retryDelay`. From the next release (not published yet) every
+attempt of one call also sends the same random `Idempotency-Key`, so a retry after a lost answer
+gets the first link back instead of a second one, and a `409 IDEMPOTENCY_KEY_IN_USE` (the first
+attempt still runs) is retried too, within `maxRetries`; when the attempts run out it throws
+`StrybokServerException` with `statusCode` 409 ([SDK contract](./sdk-contract.md#creating-links)).
 
 It throws a `StrybokException`; these errors never go to `onError`:
 
@@ -282,9 +286,10 @@ The owner of the application can let addresses of its hosts open a route of the 
 creating a link first (dashboard: **Setup → Links without an API call**, off by default):
 **path links** such as `https://my-app-x7k2p9.links.example.com/product/42?id=7`, and **Firebase
 long links** `https://my-app-x7k2p9.links.example.com/?link=https://example.com/product/42&apn=…`.
-The SDK delivers them only with the `parameterLinks` option, new in 0.4.0. Without it, and in
-earlier versions, a path of several segments and a long link are dropped without a request, and
-a one-segment path is delivered without its payload.
+When they are tapped, the SDK delivers them only with the `parameterLinks` option, new in 0.4.0.
+Without it, and in earlier versions, a path of several segments and a long link are dropped
+without a request, and a one-segment path is delivered without its payload. Restored after an
+install, they arrive with or without the option, from 0.5.0 on (see the last point below).
 
 Copy the keys from `parameterLinks` of the integration guide (`GET /v1/apps/:appId/integration`,
 shown on the dashboard's setup screen). It is `null` while both kinds are off; then leave the
@@ -328,8 +333,14 @@ strybok.links.listen((link) {
   `resolveUri(uri)` and a `LinkSource` of your own that only has `Uri`s read the link as
   `Uri.parse` left it. Implement `RawLinkSource` (`getInitialLinkString()`, `stringLinkStream`)
   in such a source, and pass URLs from elsewhere to `resolveUrl(url)`.
-- **Deferred links do not change.** They exist only for links created in advance, so a restored
-  link, and a pasted one on iOS, still has a single slug.
+- **Deferred links.** From 0.5.0 on, a [deferred link](#deferred-links-optional) can be a path
+  link or a long link, with or without `parameterLinks`. The server restores them after an
+  install through the install referrer on Android and a pasted link on iOS, never by
+  probabilistic matching. The link arrives with the route and payload the server read. A link
+  pasted on iOS must carry its code (`strybok_click`) in its own query; for a long link next to
+  `link`, not inside the deep link. Earlier versions deliver only paths of one segment: on
+  Android the restore of a longer path or a long link ends in `failed`, and on iOS such a pasted
+  link is `notOurs`.
 
 The exact rules are in the
 [SDK contract](./sdk-contract.md#links-without-an-api-call). This is covered by unit tests
@@ -582,6 +593,9 @@ that callback matching starts right after `initialize()`.
 - A restored link arrives on `links` like any other, with `isDeferred: true`, typically a
   moment after the first screen is shown. `getInitialLink()` never returns it, no `app_open` is
   reported for it, and nothing about the check ever goes to `onError`.
+- It can be a stored link, a path link or a Firebase long link, with or without
+  `parameterLinks` (0.5.0; earlier versions deliver only paths of one segment). Its route,
+  payload and campaign are the ones the server read.
 - If a normal link opens the app in the same launch, that link wins and the deferred one is
   dropped. A pasted link is the exception: it is always delivered.
 - It happens at most once per installation: the SDK tries on up to three launches, then stops.

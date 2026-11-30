@@ -168,12 +168,23 @@ String? _findClickId(String referrer, {required bool mayDecode}) {
 }
 
 /// The click id of a pasted link, or `null` when [text] is not a link of this
-/// app ([isOurs]) whose first `strybok_click` query parameter is a click id.
-String? clickIdFromPastedLink(String? text, bool Function(Uri uri) isOurs) {
+/// app ([isOurs], given the trimmed text) whose first `strybok_click` query
+/// parameter is a click id.
+///
+/// The text is read as pasted, never through `Uri.parse`, like the rules
+/// [isOurs] applies (a stored link, a path link or a Firebase long link;
+/// decision 0045). The query is the URL's own, from the first `?` to the
+/// fragment: for a long link the id is a parameter next to `link`, never one
+/// inside the deep link, which is part of the value of `link`.
+String? clickIdFromPastedLink(String? text, bool Function(String url) isOurs) {
   if (text == null) return null;
-  final uri = Uri.tryParse(text.trim());
-  if (uri == null || !isOurs(uri) || !uri.hasQuery) return null;
-  for (final part in uri.query.split('&')) {
+  final url = text.trim();
+  if (!isOurs(url)) return null;
+  final hash = url.indexOf('#');
+  final end = hash < 0 ? url.length : hash;
+  final question = url.indexOf('?');
+  if (question < 0 || question > end) return null;
+  for (final part in url.substring(question + 1, end).split('&')) {
     final equals = part.indexOf('=');
     final key = decodeQueryComponent(equals >= 0 ? part.substring(0, equals) : part);
     if (key != _referrerKey) continue;
@@ -230,7 +241,9 @@ class DeferredLinkEngine {
 
   /// A usable answer as a link, or `null`.
   final ResolvedDeepLink? Function(String body, {required bool probabilistic}) parse;
-  final bool Function(Uri uri) isOurs;
+
+  /// Whether a pasted text, trimmed, is a link of this app, read as written.
+  final bool Function(String url) isOurs;
 
   /// Whether a link of this app arrived from the link source in this process.
   final bool Function() normalLinkAccepted;

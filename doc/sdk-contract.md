@@ -21,7 +21,7 @@ iOS. An SDK version without the `deferredLinks` option restores nothing after in
 | `apiBaseUrl`                 | required | Base URL of the API, e.g. `https://api.strybok.com`. A path prefix is preserved.                                                                                                                                                                                                                                           |
 | `allowedHosts`               | required | Link hostnames of this app, compared lower-case: the managed hostname, every active custom domain and, while "Open in the app" for iOS in-app browsers is on, the alternate hostname of the application (`allowedHosts` of `GET /v1/apps/:appId/integration`). Other hosts are ignored.                                    |
 | `timeout`                    | 5 s      | Time allowed for one resolve attempt.                                                                                                                                                                                                                                                                                      |
-| `maxRetries`                 | 2        | Extra attempts after a timeout, network error or 5xx.                                                                                                                                                                                                                                                                      |
+| `maxRetries`                 | 2        | Extra attempts after a timeout, network error or 5xx, and for `createLink` after a `409 IDEMPOTENCY_KEY_IN_USE`.                                                                                                                                                                                                           |
 | `retryDelay`                 | 400 ms   | Pause before the first retry; doubles for each further retry.                                                                                                                                                                                                                                                              |
 | `dedupeWindow`               | 2 s      | The identical URL received again within this window is dropped.                                                                                                                                                                                                                                                            |
 | `reportAppOpens`             | `true`   | Send a best-effort `app_open` event after a link was resolved.                                                                                                                                                                                                                                                             |
@@ -166,12 +166,42 @@ one to navigate to — never the tapped path), `payload` (an object of strings: 
 that the server kept) and `campaign`. Delivery, de-duplication (the full URL string as received)
 and the `app_open` event are unchanged; `app_open` carries that `linkId`.
 
+### Deferred links of these links
+
+_Changed on 2026-11-30 (decision 0045): iOS,
+Android and Kotlin Multiplatform 0.6.0, the other SDKs 0.5.0. Before, the server offered deferred
+links only for stored links and the SDK kept the slug rule there._
+
+The server offers deferred links for path links and Firebase long links as well, with the
+mechanisms it uses for stored links: the store's install referrer on Android and the copied link
+of iOS flow A. It never offers probabilistic matching for them. So two checks of the deferred-link
+sections use the rules of [Which URLs are ours, with the option](#which-urls-are-ours-with-the-option)
+— one slug segment, a route path or a Firebase long link — **whether or not `parameterLinks` is
+set**:
+
+- **The `url` of a redeem or match answer** is a link of this app when it passes those rules on
+  one of `allowedHosts`. For a path link it is `https://<host><route>` with the payload keys the
+  server read as its query; for a long link `https://<host>/?link=<deep link>`, the deep link
+  rebuilt from its scheme, host and route with those keys.
+- **The pasted text of iOS flow A** is ours when it passes those rules and the **first**
+  `strybok_click` of its own query is a click id. For a long link that is a parameter of the long
+  link, next to `link` — never one inside the deep link. As before, only the click id is sent.
+
+Nothing else changes: the requests, the outcome tables, the statuses, and delivery — `uri` is the
+answer's `url`, and `routePath`, `payload` and `campaign` are the answer's, never read from the
+URL. The option is not needed because it decides which tapped URLs the SDK resolves and which of
+their query values it sends; in a deferred-link check the SDK sends nothing of a URL, and the
+server has already read the link. An app without the option receives these links only after an
+install (and, as before, one-segment paths without payload when they are tapped).
+
+**SDK versions before these** keep the single-slug rule in both checks. They deliver a deferred
+path link of one segment (`/promo`), whose answer `url` and copied link pass it, with the
+payload the server read. A deferred path link of several segments or a long link does not reach
+them: on Android the server answers, the id is used up and the status is `failed`; on iOS the
+pasted link is `notOurs` and nothing is sent.
+
 ### What does not change
 
-- **Deferred links.** The server offers deferred links only for stored links, so the URL in a
-  deferred-link answer, and the pasted text of iOS flow A (a copied `/<slug>?strybok_click=…`
-  link), must still be one slug segment: the SDK keeps the slug rule there with or without the
-  option.
 - **`createLink`** is unchanged.
 - **Without the option** nothing changes: the five rules above with the slug path, the campaign
   query only.
@@ -312,8 +342,9 @@ Everything else is validated by the server; SDKs do not copy the server's rules.
 **Request**
 
 `POST {apiBaseUrl}/v1/public/links` with headers `Content-Type: application/json`,
-`Accept: application/json` and `X-Strybok-Key: {clientKey}`. No `Authorization` header. SDKs that
-support [attestation](#attestation-optional) and have it switched on add
+`Accept: application/json`, `X-Strybok-Key: {clientKey}` and `Idempotency-Key: "{key}"` (see
+`Idempotency-Key` below). No `Authorization` header. SDKs that support
+[attestation](#attestation-optional) and have it switched on add
 `X-Strybok-Attestation: {token}`; all other SDKs never send that header.
 
 ```json
@@ -341,7 +372,8 @@ characters, `imageUrl` a public HTTPS URL, body 16 KB.
 | 401 (see the note on `error.code` below)                                             | `Unauthorized`    | no      |
 | 403                                                                                  | `RouteNotAllowed` | no      |
 | 429                                                                                  | `RateLimited`     | no      |
-| 400, 413, 422                                                                        | `Validation`      | no      |
+| 400, 413, 422 (a 422 `IDEMPOTENCY_KEY_REUSED` too)                                   | `Validation`      | no      |
+| 409 with `error.code` `IDEMPOTENCY_KEY_IN_USE`                                       | `Server` (409)    | yes     |
 | other 4xx                                                                            | `Server` (status) | no      |
 | 5xx                                                                                  | `Server` (status) | yes     |
 | transport failure                                                                    | `Network`         | yes     |
@@ -361,12 +393,45 @@ The created link has `url` (what the user shares), `slug`, `routePath` and `link
 not check `url` against `allowedHosts`.
 
 **Timeout and retries** use the same `timeout`, `maxRetries` and `retryDelay` as resolving: up to
-`maxRetries` extra attempts after a timeout, transport failure or 5xx, waiting `retryDelay` before
-the first retry and doubling it each time; then the last error is reported. Retrying is safe
-because creation is idempotent: the same application and the same content (`routePath`,
-`payload` regardless of key order, `title`, `description`, `imageUrl`) always return the same
-active link, so a retry after a lost response cannot create a second one. The retried request
-must have exactly the same body. 4xx answers, including 429, are never retried automatically.
+`maxRetries` extra attempts after a timeout, transport failure, 5xx or
+`409 IDEMPOTENCY_KEY_IN_USE`, waiting `retryDelay` before the first retry and doubling it each
+time; then the last error is reported. Retrying is safe because creation is idempotent: the same
+application and the same content (`routePath`, `payload` regardless of key order, `title`,
+`description`, `imageUrl`) always return the same active link, and every attempt of one call
+carries the same `Idempotency-Key`, so a retry after a lost response cannot create a second
+link. The retried request must have exactly the same body and the same key. Other 4xx answers,
+including 429, are never retried automatically.
+
+**`Idempotency-Key`.** _Added on 2026-11-30 (decision 0037,
+amended): in the next release of every SDK; no released version sends it yet._ The server takes
+the header on this request ([API reference](https://strybok.com/docs/api/#create-client-link)).
+Content de-duplication alone leaves one gap: a retry that arrives while the first attempt is
+still running can insert the link twice. With the key the server answers such a retry with `409`
+until the first attempt is done, and then with that attempt's answer.
+
+- **One key per call.** A random UUID v4 in lower case, made once per `createLink` call, after
+  the checks before any network call, from the platform's random source for keys (a
+  cryptographic one where the platform has it). Two calls never share a key, also when their
+  content is the same.
+- **The same key on every attempt.** `Idempotency-Key: "{key}"` — a Structured Field String, the
+  UUID in double quotes — on the first attempt, on every retry and on the request sent again
+  after [`ATTESTATION_INVALID`](#createlink-answers-that-concern-attestation). No other request
+  of the SDK carries the header.
+- **`409` with `error.code` `IDEMPOTENCY_KEY_IN_USE`** (`Retry-After: 1`): an earlier attempt of
+  this call still runs. Retried like a 5xx: it counts against `maxRetries`, with the same key and
+  body. The pause before the next attempt is the usual one (`retryDelay`, doubled each time) or,
+  when it is longer, the answer's `Retry-After` in seconds, at most 5 seconds; without a
+  readable `Retry-After` (a browser or WebView `fetch` cannot read it: the API does not expose it
+  to other origins) the usual pause. When the attempts run out the result is `Server` (409). A
+  `409` with any other code, or without a readable one, is `Server` (409) and is not retried.
+- **`422` with `error.code` `IDEMPOTENCY_KEY_REUSED`**: one key sent with two different bodies,
+  which only a bug in the SDK can cause. `Validation` with the server's message, not retried.
+- **A replay** (`Idempotent-Replayed: true`) is the first answer, 201 or 200, and a success like
+  any other; SDKs do not tell it apart.
+
+The key is not a secret and says nothing about the device or the user; the server keeps only its
+SHA-256, for 24 hours, scoped to the application. An SDK version without the header keeps
+working unchanged.
 
 **Errors of `createLink`**
 
@@ -375,10 +440,10 @@ must have exactly the same body. 4xx answers, including 429, are never retried a
 | `Unauthorized`    | No `clientKey` configured (no network call), or 401: the key is wrong or was replaced, or the owner switched the feature off. The server does not say which. | —                                                               |
 | `RouteNotAllowed` | 403: `routePath` is not covered by the application's route patterns.                                                                                         | the `routePath`                                                 |
 | `RateLimited`     | 429: too many requests from this device's address or for this app, or the app's daily limit of new links is reached.                                         | `retryAfter` seconds from the `Retry-After` header, if any      |
-| `Validation`      | Rejected before sending, or 400/413/422 from the server.                                                                                                     | the server's `error.message` and `error.details.issues`, if any |
+| `Validation`      | Rejected before sending, or 400/413/422 from the server (a 422 `IDEMPOTENCY_KEY_REUSED` too).                                                                | the server's `error.message` and `error.details.issues`, if any |
 | `Network`         | The request could not be completed, after all retries.                                                                                                       | —                                                               |
 | `Timeout`         | No answer in time, after all retries.                                                                                                                        | —                                                               |
-| `Server`          | 5xx after all retries, any other status, or a success answer that cannot be read.                                                                            | the status code                                                 |
+| `Server`          | 5xx or `409 IDEMPOTENCY_KEY_IN_USE` after all retries, any other status, or a success answer that cannot be read.                                            | the status code                                                 |
 
 `Network`, `Timeout` and `Server` are the same kinds as for resolving. Errors of `createLink` are
 returned to the caller (thrown, or delivered through the call's own result), never through
@@ -527,8 +592,9 @@ server serves the request (mode `off` or `preferred`) or refuses it with
 | 503 `ATTESTATION_NOT_CONFIGURED`                | `Server` (503); retried like any 5xx                                                                                                                                                                                                                        |
 
 The re-attestation after `ATTESTATION_INVALID` is separate from, and does not count against,
-`maxRetries`. `details.reason` is `expired`, `invalid` or `exhausted` (a token is good for a
-limited number of new links); the SDK treats all three the same way.
+`maxRetries`. The request sent again carries the same `Idempotency-Key`: it is the same call.
+`details.reason` is `expired`, `invalid` or `exhausted` (a token is good for a limited number of
+new links); the SDK treats all three the same way.
 
 New error kinds of `createLink`, for SDKs with attestation support only:
 
@@ -664,12 +730,12 @@ referrer — campaign keys, other vendors' keys, timestamps a library offers —
 parsed further, not stored, not sent, not logged. A missing key or a value that does not match
 is "no id", never an error.
 
-| Outcome of the request                                                                                                                                                      | Result                                                                                       |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| 200 with `linkId`, `appId`, `routePath` valid as for resolving, `deferred` = `true`, and `url` a link of this app (it passes ["Which URLs are ours"](#which-urls-are-ours)) | Store `done`, then deliver — unless a link of this app was accepted meanwhile (`superseded`) |
-| 200 with anything else (not JSON, missing fields, `url` on a host outside `allowedHosts`)                                                                                   | Store `done`; status `failed`. Nothing is delivered                                          |
-| 404, any other 4xx except 429                                                                                                                                               | Store `done`; status `notFound`                                                              |
-| 429 (not retried in this launch), or 5xx / transport failure / timeout after the retries                                                                                    | Status `pending`, `done` not stored: a later launch tries again, until step 3 ends it        |
+| Outcome of the request                                                                                                                                                                                                                                                                    | Result                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 200 with `linkId`, `appId`, `routePath` valid as for resolving, `deferred` = `true`, and `url` a link of this app (it passes ["Which URLs are ours"](#which-urls-are-ours) by the rules of [links without an API call](#deferred-links-of-these-links), with or without `parameterLinks`) | Store `done`, then deliver — unless a link of this app was accepted meanwhile (`superseded`) |
+| 200 with anything else (not JSON, missing fields, `url` on a host outside `allowedHosts`)                                                                                                                                                                                                 | Store `done`; status `failed`. Nothing is delivered                                          |
+| 404, any other 4xx except 429                                                                                                                                                                                                                                                             | Store `done`; status `notFound`                                                              |
+| 429 (not retried in this launch), or 5xx / transport failure / timeout after the retries                                                                                                                                                                                                  | Status `pending`, `done` not stored: a later launch tries again, until step 3 ends it        |
 
 ### Delivery
 
@@ -853,10 +919,13 @@ alert appears) or from a paste action of its own — and hands it to the SDK:
 
 1. `deferredLinks` is off → `disabled`. `done` is stored → `alreadyHandled`. No request.
 2. Trim the string. It must parse as a URL that passes
-   ["Which URLs are ours"](#which-urls-are-ours), and the **first** `strybok_click` parameter of
-   its query must match `^dc_[0-9A-Za-z]{32}$`. Anything else → `notOurs`: **no request is
-   made** and the string is dropped — not stored, not logged, not sent anywhere. (The person
-   may have had anything on their clipboard.)
+   ["Which URLs are ours"](#which-urls-are-ours) by the rules of
+   [links without an API call](#deferred-links-of-these-links), with or without
+   `parameterLinks` (a copied stored link is `/<slug>?strybok_click=…`, a copied path link
+   `/<route>?<payload keys>&strybok_click=…`), and the **first** `strybok_click` parameter of its
+   query must match `^dc_[0-9A-Za-z]{32}$`. Anything else → `notOurs`: **no request is made**
+   and the string is dropped — not stored, not logged, not sent anywhere. (The person may have
+   had anything on their clipboard.)
 3. `POST {apiBaseUrl}/v1/public/deferred-links/redeem` with
 
    ```json
@@ -871,12 +940,12 @@ alert appears) or from a paste action of its own — and hands it to the SDK:
    `timeout`, `maxRetries` and `retryDelay` as for resolving; a retry sends the identical body.
    Only the click id is sent, never the pasted URL.
 
-| Outcome                                                                                                           | Result                                                                                  |
-| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| 200 with `linkId`, `appId`, `routePath` valid as for resolving, `deferred` = `true`, and `url` a link of this app | Store `done`, then deliver; `delivered`                                                 |
-| 200 with anything else                                                                                            | Store `done`; `failed`                                                                  |
-| 404, any other 4xx except 429                                                                                     | Store `done`; `notFound` (unknown, older than 24 hours, already used, another app's id) |
-| 429, 5xx, transport failure, timeout — after the retries                                                          | `failed`; `done` is **not** stored, so the person can tap Paste again                   |
+| Outcome                                                                                                                                         | Result                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| 200 with `linkId`, `appId`, `routePath` valid as for resolving, `deferred` = `true`, and `url` a link of this app (by the same rules as step 2) | Store `done`, then deliver; `delivered`                                                 |
+| 200 with anything else                                                                                                                          | Store `done`; `failed`                                                                  |
+| 404, any other 4xx except 429                                                                                                                   | Store `done`; `notFound` (unknown, older than 24 hours, already used, another app's id) |
+| 429, 5xx, transport failure, timeout — after the retries                                                                                        | `failed`; `done` is **not** stored, so the person can tap Paste again                   |
 
 Delivery is as on Android: a resolved link with `uri` = the answer's `url` (without the click
 id), `isDeferred` = `true`, through the normal exactly-once pipeline; `getInitialLink` never
@@ -949,12 +1018,12 @@ it.
      screen size, no OS version, no time zone, no carrier. The server takes the network address
      from the connection. The strict schema refuses any other field.
 
-| Outcome                                                                                                                                          | Result                                                                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| 200 with `linkId`, `appId`, `routePath` valid as for resolving, `deferred` = `true`, `matched` = `"probabilistic"`, and `url` a link of this app | Store `done`, then deliver — unless a link of this app was accepted meanwhile (`superseded`) |
-| 200 with anything else                                                                                                                           | Store `done`; status `failed`                                                                |
-| 404, any other 4xx except 429                                                                                                                    | Store `done`; status `notFound`. The usual answer: nothing fitted, or more than one did      |
-| 429, 5xx, transport failure, timeout — after the retries                                                                                         | Status `pending`; a later launch tries again, until step 3 ends it                           |
+| Outcome                                                                                                                                                                                                                                                                                      | Result                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 200 with `linkId`, `appId`, `routePath` valid as for resolving, `deferred` = `true`, `matched` = `"probabilistic"`, and `url` a link of this app (by the rules of [links without an API call](#deferred-links-of-these-links), as for a redeem answer; the server matches only stored links) | Store `done`, then deliver — unless a link of this app was accepted meanwhile (`superseded`) |
+| 200 with anything else                                                                                                                                                                                                                                                                       | Store `done`; status `failed`                                                                |
+| 404, any other 4xx except 429                                                                                                                                                                                                                                                                | Store `done`; status `notFound`. The usual answer: nothing fitted, or more than one did      |
+| 429, 5xx, transport failure, timeout — after the retries                                                                                                                                                                                                                                     | Status `pending`; a later launch tries again, until step 3 ends it                           |
 
 A match is used up by the request that gets it. There is no grace period as for click ids: if
 the answer is lost on the way, a retry gets 404 and the link is gone.
@@ -1016,6 +1085,13 @@ needs the service to have a matching secret, the owner's setting and a per-link 
 service without the secret answers that matching is not available. No flow is automatic on iOS:
 flow A needs the person to copy and paste, flow B guesses and is forbidden by Apple's rules.
 
+**Deferred links of links without an API call** (decision 0045, 2026-11-30): iOS, Android and
+Kotlin Multiplatform **0.6.0** and the other SDKs **0.5.0** accept them, as
+[Deferred links of these links](#deferred-links-of-these-links) says: path links of several
+segments and Firebase long links, through the store referrer and the pasted link. **Not released
+yet**; covered by unit tests only. The versions in the table deliver only deferred path links of
+one segment.
+
 ## Errors
 
 | Kind                  | When                                                                       |
@@ -1045,8 +1121,9 @@ payload keys, or for a Firebase long link the deep link's scheme, host and path,
 those keys and the `apn` and `ibi` parameters (see
 [Links without an API call](#links-without-an-api-call); app developers must not configure keys
 that carry personal data), and — only when the app calls `createLink` —
-the client key and the route, payload, title, description and image URL the app passed in. Apps
-must not put personal data in a route or payload: whoever receives the link can read them. With
+the client key, the route, payload, title, description and image URL the app passed in, and a
+random `Idempotency-Key` made for that call alone. Apps must not put personal data in a route or
+payload: whoever receives the link can read them. With
 `attestation` switched on, `createLink` also sends what
 [Attestation](#what-attestation-sends) lists. With `deferredLinks` switched on, the SDK also
 reads the store's install referrer and sends what

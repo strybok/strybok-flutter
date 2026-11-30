@@ -8,13 +8,14 @@ import 'package:http/http.dart' as http;
 import 'created_link.dart';
 import 'deferred_links.dart';
 import 'exceptions.dart';
+import 'idempotency.dart';
 import 'link_campaign.dart';
 import 'link_source.dart';
 import 'parameter_links.dart';
 import 'resolved_deep_link.dart';
 
 /// Version reported with analytics events.
-const String strybokSdkVersion = '0.4.0';
+const String strybokSdkVersion = '0.5.0';
 
 /// Called when a received link could not be turned into a [ResolvedDeepLink].
 typedef LinkErrorHandler = void Function(StrybokException error);
@@ -81,9 +82,9 @@ class Strybok {
       platform: _platform,
       post: _postDeferred,
       parse: _parseDeferred,
-      // Deferred links are stored links: a pasted link is ours only with a slug, with or
-      // without parameterLinks.
-      isOurs: _isSlugLink,
+      // Deferred links exist for path links and long links too (decision 0045): a pasted link
+      // is ours by the rules of links without an API call, with or without parameterLinks.
+      isOurs: _isDeferredLinkUrl,
       normalLinkAccepted: () => _normalLinkAccepted,
       isDisposed: () => _disposed,
       deliver: _deliver,
@@ -99,9 +100,10 @@ class Strybok {
   /// Time allowed for a single attempt of a resolve or [createLink] request.
   final Duration timeout;
 
-  /// Extra attempts after a timeout, network error or 5xx. Resolving is an
-  /// idempotent GET and creating a link returns the same link for the same
-  /// content, so retrying is safe. Other answers (`4xx`) are never retried.
+  /// Extra attempts after a timeout, network error or 5xx, and for [createLink]
+  /// after a `409 IDEMPOTENCY_KEY_IN_USE`. Resolving is an idempotent GET, and
+  /// every attempt of one [createLink] call sends the same `Idempotency-Key`, so
+  /// retrying is safe. Other answers (`4xx`) are never retried.
   final int maxRetries;
 
   /// Pause before the first retry; doubles for each further retry.
@@ -133,8 +135,10 @@ class Strybok {
   /// With it, any address of [allowedHosts] that is a valid route is resolved,
   /// so [onError] gets a [LinkNotFoundException] for one that is no link. The
   /// route and payload of a delivered link are those the server read, never
-  /// the tapped path. Without it nothing changes: only single-slug links, and
-  /// of the query only the `utm_*` values.
+  /// the tapped path. Without it nothing changes for tapped links: only
+  /// single-slug links, and of the query only the `utm_*` values. A deferred
+  /// link (restored after an install) can be a path link or a long link with
+  /// or without it.
   ///
   /// The constructor throws an [ArgumentError] for an invalid list of keys
   /// (see [ParameterLinks.payloadKeys]).
@@ -253,12 +257,13 @@ class Strybok {
   /// copied on the page before the App Store.
   ///
   /// The SDK never reads the clipboard: [text] comes from the app's paste
-  /// button. Anything that is not a copied link of this app gives
-  /// [PastedLinkResult.notOurs] without a request, and the text is dropped —
-  /// not stored, not logged, not sent. Of a link of ours only the click id in
-  /// it is sent. A restored link arrives through [links] with
-  /// [ResolvedDeepLink.isDeferred] set, even if another link was delivered
-  /// earlier in this launch. Never throws.
+  /// button. A copied link of this app is a slug, a path link or a Firebase
+  /// long link on [allowedHosts], with or without [parameterLinks], with a
+  /// click id in its own query. Anything else gives [PastedLinkResult.notOurs]
+  /// without a request, and the text is dropped — not stored, not logged, not
+  /// sent. Of a link of ours only the click id in it is sent. A restored link
+  /// arrives through [links] with [ResolvedDeepLink.isDeferred] set, even if
+  /// another link was delivered earlier in this launch. Never throws.
   Future<PastedLinkResult> redeemPastedLink(String? text) => _deferred.redeemPastedLink(text);
 
   /// iOS, only with [allowProbabilisticMatching] and a
@@ -341,8 +346,8 @@ class Strybok {
   }
 
   /// The rules and the lookup of the versions before [parameterLinks], which
-  /// read a link through `Uri.parse`: still everything without the option, and
-  /// the rule for deferred links with it.
+  /// read a link through `Uri.parse`: still how a tapped link is read without
+  /// the option. Deferred links have their own rule, [_isDeferredLinkUrl].
   String? _slugLookup(Uri uri) {
     if (!_isSlugLink(uri)) return null;
     final campaign = campaignQuery(uri.hasQuery ? uri.query : '');
@@ -358,6 +363,20 @@ class Strybok {
       uri.userInfo.isEmpty &&
       (!uri.hasPort || uri.port == 443) &&
       _slugPath.hasMatch(uri.path);
+
+  /// Whether [url], exactly as written, is a link of this app in a
+  /// deferred-link check: the `url` of a redeem or match answer, or a pasted
+  /// link. It is one when it is a slug, a route path or a Firebase long link
+  /// on [allowedHosts] by the rules of [parameterLinks], whether or not the
+  /// option is set: the server offers deferred links of path links and long
+  /// links too, not only of stored links (decision 0045).
+  ///
+  /// The option is not needed. Its keys choose which query values of a tapped
+  /// link are sent, never whether a URL is ours, and a deferred-link check
+  /// sends nothing of the URL: the server has already read the link. So the
+  /// rules are applied without keys. Like them, it reads the string, never
+  /// `Uri.parse`, which would turn `/a/../b` into `/b`.
+  bool _isDeferredLinkUrl(String url) => parameterLinkLookup(url, allowedHosts, const []) != null;
 
   static List<String>? _checkedPayloadKeys(ParameterLinks? parameterLinks) {
     if (parameterLinks == null) return null;
@@ -377,9 +396,11 @@ class Strybok {
   /// data in a route or payload: whoever receives the link can read them.
   ///
   /// It runs only when called: [initialize] and incoming links never depend on
-  /// it, and it works before or without [initialize]. Asking again with the
-  /// same content returns the same link, so timeouts, network errors and 5xx
-  /// are retried like in [resolveUri].
+  /// it, and it works before or without [initialize]. Timeouts, network errors
+  /// and 5xx are retried like in [resolveUri]. Every attempt of one call sends
+  /// the same random `Idempotency-Key`, so a retry after a lost answer, or while
+  /// the first attempt still runs (`409 IDEMPOTENCY_KEY_IN_USE`, retried like a
+  /// 5xx), gets the link of that attempt instead of creating a second one.
   ///
   /// Throws a [StrybokException], never passed to [onError]:
   /// [StrybokUnauthorizedException], [RouteNotAllowedException] and
@@ -428,11 +449,15 @@ class Strybok {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
       'X-Strybok-Key': key,
+      // One key for this call and every attempt of it, never for another call (decision 0037).
+      // A Structured Field String, as the header is defined: the UUID in quotes.
+      'Idempotency-Key': '"${_uuidV4()}"',
     };
 
     final response = await _send(
       () => _http.post(endpoint, headers: headers, body: body),
       timeoutMessage: 'The create-link request timed out',
+      retryAnswer: keyInUsePause,
     );
     final status = response.statusCode;
     switch (status) {
@@ -447,6 +472,7 @@ class Strybok {
         throw StrybokRateLimitedException(
           retryAfter: seconds != null && seconds >= 0 ? Duration(seconds: seconds) : null,
         );
+      // 422 IDEMPOTENCY_KEY_REUSED included: one key with two bodies, which only a bug causes.
       case 400 || 413 || 422:
         throw _validationError(response.body, status);
       default:
@@ -531,10 +557,11 @@ class Strybok {
         'url': final String url,
       } when routePath.startsWith('/') && !routePath.startsWith('//')) {
         if (probabilistic && json['matched'] != 'probabilistic') return null;
-        final uri = Uri.tryParse(url);
-        // The server is not trusted to name a link of another app. Deferred links are stored
-        // links, so the slug rule applies with or without parameterLinks.
-        if (uri == null || !_isSlugLink(uri)) return null;
+        // The server is not trusted to name a link of another app. A stored link, a path link
+        // or a long link, with or without parameterLinks (decision 0045); the route, payload
+        // and campaign are the answer's, never read from the URL.
+        final uri = _isDeferredLinkUrl(url) ? Uri.tryParse(url) : null;
+        if (uri == null) return null;
         final payload = json['payload'];
         return ResolvedDeepLink(
           uri: uri,
@@ -582,19 +609,32 @@ class Strybok {
   }
 
   /// Sends a request with [timeout] and retries. Returns the first answer
-  /// below 500; throws the last error once the attempts are used up.
+  /// below 500 for which [retryAnswer] gives no pause; throws the last error
+  /// once the attempts are used up. An answer for which [retryAnswer] gives a
+  /// pause is retried like a 5xx, after that pause when it is the longer one.
   Future<http.Response> _send(
     Future<http.Response> Function() request, {
     Uri? uri,
     required String timeoutMessage,
+    Duration? Function(http.Response response)? retryAnswer,
   }) async {
     late StrybokException lastError;
+    var leastPause = Duration.zero;
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
-      if (attempt > 0) await Future<void>.delayed(retryDelay * (1 << (attempt - 1)));
+      if (attempt > 0) {
+        final backoff = retryDelay * (1 << (attempt - 1));
+        await Future<void>.delayed(backoff > leastPause ? backoff : leastPause);
+      }
+      leastPause = Duration.zero;
       _checkNotDisposed();
       try {
         final response = await request().timeout(timeout);
-        if (response.statusCode < 500) return response; // Client errors will not improve.
+        final pause = retryAnswer?.call(response);
+        if (pause != null) {
+          leastPause = pause;
+        } else if (response.statusCode < 500) {
+          return response; // Client errors will not improve.
+        }
         lastError = StrybokServerException(
           'Unexpected status ${response.statusCode}',
           uri: uri,
@@ -711,7 +751,8 @@ class Strybok {
   }
 }
 
-/// Random RFC 4122 version 4 UUID; identifies one event for de-duplication only.
+/// Random RFC 4122 version 4 UUID, from [Random.secure]: the id of one event, or the
+/// `Idempotency-Key` of one [Strybok.createLink] call.
 String _uuidV4() {
   final random = Random.secure();
   final bytes = List<int>.generate(16, (_) => random.nextInt(256));

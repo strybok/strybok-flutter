@@ -65,8 +65,9 @@ final strybok = Strybok(
 
 Such a link arrives on `links` like any other, with the route and payload the server read (never
 the tapped path). Of the URL only the path, the values of these keys and the `utm_*` values are
-sent. Without the option the SDK behaves exactly as 0.3.0. Unit-tested only, never run on a
-device. Details:
+sent. Without the option a tapped link is handled exactly as by 0.3.0. A deferred link (below)
+can be a path link or a long link with or without the option, since 0.5.0. Unit-tested only,
+never run on a device. Details:
 [`doc/flutter.md`](./doc/flutter.md#links-without-an-api-call-optional).
 
 ## Deferred links (optional)
@@ -105,6 +106,9 @@ final result = await strybok.redeemPastedLink(pastedText);
   network; it fails with Private Relay or a VPN; it affects your privacy policy and labels; its
   accuracy is unknown. Check `link.isProbabilisticMatch` and never let such a link sign anyone
   in, accept an invitation or show personal content.
+- **Which links:** a stored link, a path link or a Firebase long link, with or without
+  `parameterLinks`. The route, payload and campaign are the ones the server read. Versions
+  before 0.5.0 deliver only links of one segment.
 - Without `deferredLinkStore`, or without the identifier of the platform, the status stays
   `DeferredLinkStatus.disabled`. `strybok.deferredLinkStatus` says where the check stands.
 

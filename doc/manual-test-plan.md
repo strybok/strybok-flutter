@@ -123,6 +123,30 @@ with `allowProbabilisticMatching`.
 
 There are no scenarios for a Smart App Banner page: it is not built.
 
+## Deferred links of links without an API call (decision 0045)
+
+> **Results: not executed.** Built on 2026-11-30 and not deployed; the SDK versions it needs
+> (iOS, Android and Kotlin Multiplatform 0.6.0, the other SDKs 0.5.0) are not released. Covered by
+> API tests, SDK unit tests and one browser test against the local Worker only.
+
+Preconditions: the server with migration `0031`; path links on with `/product/*` allowed and `id`
+a payload key, Firebase long links on with your web domain; `deferredLinksEnabled` (Android) or
+`iosDeferredClipboard` (iOS) on; an app build with one of the versions above and `deferredLinks`
+on, **without** the `parameterLinks` option unless a scenario says so; the app not installed; a
+debug screen showing `deferredLinkStatus` and the delivered `uri`, `routePath` and `payload`.
+
+| #   | Scenario                                                                                                                               | Expected                                                                                                                                     | Result (device, OS, store, SDK, date) |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| DP1 | Android: tap `https://<app>.strybok.link/product/42?id=7&other=x` in Chrome → Play Store app → install → open                          | Route `/product/42`, payload `{"id":"7"}`, `uri` without `other`; status `delivered`; Analytics → Links without an API call: 1 deferred open | —                                     |
+| DP2 | As DP1 with a long link on the custom domain, `/?link=https://<web domain>/product/42?id=7&apn=<package>&afl=…`                        | The same route and payload; record the referrer string the app received                                                                      | —                                     |
+| DP3 | As DP1 with the `parameterLinks` option set; then tap a normal link of the app right after install, before the first launch            | Delivered with the option too; with the normal link first: that link opens once, status `superseded`                                         | —                                     |
+| DP4 | As DP1, then switch path links off between the tap and the first launch                                                                | Home screen; status `notFound`; no deferred open counted                                                                                     | —                                     |
+| DP5 | As DP1 with an app on Android SDK 0.5.0 (released); then `/promo?id=7` (allow `/promo`) with the same old build after reinstalling     | `/product/42`: nothing delivered, status `failed`, one deferred open counted (the documented loss); `/promo`: delivered with `{"id":"7"}`    | —                                     |
+| DP6 | iOS: Safari → `https://<app>.strybok.link/product/42?id=7&other=x` → "Copy link and get the app" → install → open → Paste              | The copied text is `https://<host>/product/42?id=7&strybok_click=dc_…`; paste delivers route and payload; no system alert                    | —                                     |
+| DP7 | As DP6 with a long link with `afl`, `ifl` and `ofl`; before pasting, open the copied text in Safari once                               | Copied text has only `link` and `strybok_click`; record where Safari goes; paste still delivers once                                         | —                                     |
+| DP8 | As DP6 with an app on iOS SDK 0.5.0 (released)                                                                                         | Paste answers `notOurs`; nothing is sent                                                                                                     | —                                     |
+| DP9 | iOS with matching on (a service with the matching secret): tap a path link on Wi-Fi without copying, install, launch on the same Wi-Fi | No match: path links never get a candidate; status `notFound`                                                                                | —                                     |
+
 ## Custom domains (decision 0020)
 
 Run on production on 2026-11-25 with `strybok-test.stepaniuk.dev` (its DNS is on Cloudflare, in
@@ -174,23 +198,81 @@ hostname was created at Cloudflare at claim time; the amended flow has **not bee
 > on. Post the link in a story, a post, a comment or a direct message of each app, as people
 > would.
 
-| #   | Scenario                                                                           | Expected                                                                                                                   | Result |
-| --- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------ |
-| IA1 | Instagram (iOS), app installed: tap the link, then "Open in the app"               | Record what happens. Branch documents that Instagram never hands such a tap to iOS: then the same page on the other host   | —      |
-| IA2 | Facebook and Messenger (iOS), app installed: the same                              | Expected from Branch's documentation: the app opens on the link's screen; record it                                        | —      |
-| IA3 | X, LinkedIn, WeChat (iOS), app installed: the same                                 | Record it; X may not be recognised at all (Safari view) and then redirects as in Safari                                    | —      |
-| IA4 | TikTok, Snapchat, LINE (iOS), app installed: the same                              | Unknown: record it                                                                                                         | —      |
-| IA5 | Any of them, app **not** installed: "Open in the app"                              | The same page on the other hostname (button back, App Store button); never a loop that moves by itself                     | —      |
-| IA6 | An app version without the alternate hostname in its entitlement                   | The same page on the other hostname; the app does not open                                                                 | —      |
-| IA7 | After IA1–IA4: the link's analytics                                                | Each tap the browser kept is one "Visit on the alternate hostname" and a second browser fallback; app opens are `app_open` | —      |
-| IA8 | Apple's CDN: `curl -i https://app-site-association.cdn-apple.com/a/v1/<alternate>` | 200 with the app's App ID once a device installed the build; Diagnostics show the same                                     | —      |
-| IA9 | Safari and Android with the switch on                                              | Unchanged: Safari opens the app or the App Store as before; Android's page has its `intent:` button                        | —      |
+| #    | Scenario                                                                                                                  | Expected                                                                                                                   | Result |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------ |
+| IA1  | Instagram (iOS), app installed: tap the link                                                                              | No "Open in the app" since 2026-11-28 (Branch: Instagram never hands such a tap to iOS); the page says how to open Safari  | —      |
+| IA2  | Facebook and Messenger (iOS), app installed: the same                                                                     | Expected from Branch's documentation: the app opens on the link's screen; record it                                        | —      |
+| IA3  | X, LinkedIn, WeChat (iOS), app installed: the same                                                                        | Record it; X may not be recognised at all (Safari view) and then redirects as in Safari                                    | —      |
+| IA4  | TikTok, Snapchat, LINE (iOS), app installed: the same                                                                     | Unknown: record it                                                                                                         | —      |
+| IA5  | Any of them, app **not** installed: "Open in the app"                                                                     | The same page on the other hostname (button back, App Store button); never a loop that moves by itself                     | —      |
+| IA6  | An app version without the alternate hostname in its entitlement                                                          | The same page on the other hostname; the app does not open                                                                 | —      |
+| IA7  | After IA1–IA4: the link's analytics                                                                                       | Each tap the browser kept is one "Visit on the alternate hostname" and a second browser fallback; app opens are `app_open` | —      |
+| IA8  | Apple's CDN: `curl -i https://app-site-association.cdn-apple.com/a/v1/<alternate>`                                        | 200 with the app's App ID once a device installed the build; Diagnostics show the same                                     | —      |
+| IA9  | Safari and Android with the switch on, "Always show the landing page" off                                                 | Unchanged: Safari opens the app or the App Store as before; Android's page has its `intent:` button                        | —      |
+| IA10 | Safari, "Always show the landing page" on, app installed: paste the link into the address bar, then tap "Open in the app" | Expected from Apple's documentation: the app opens on the link's screen; record it                                         | —      |
+| IA11 | The same with the app **not** installed, and in Chrome and Firefox for iOS with it installed                              | Not installed: the same page on the other hostname (button back). Chrome, Firefox: unknown, record it                      | —      |
+
+## Bots, AI agents, Pinterest and Telegram (decision 0040)
+
+> **Results: not executed.** Built and tested against the local Worker only, with sample
+> User-Agents; no real bot, AI agent, Pinterest or Telegram app was involved.
+
+| #   | Scenario                                                                                                      | Expected                                                                                                                                                              | Result |
+| --- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| BT1 | Paste a link into WhatsApp, Telegram, Slack and iMessage chats; open the link's analytics                     | Each preview shows the link's title and image; **Bots and AI agents** lists them under Link previews (WhatsApp, Telegram, Slack, Apple Messages); no browser fallback | —      |
+| BT2 | Ask ChatGPT, Claude and Perplexity to read the link; let ChatGPT agent open it                                | They reach the destination; counted under AI assistants (ChatGPT-User, Claude-User, Perplexity-User, ChatGPT agent if it signs); no `link.clicked` webhook            | —      |
+| BT3 | The same link in Comet or Atlas, and in Claude in Chrome                                                      | Counted as a browser fallback (not recognisable), as the docs say                                                                                                     | —      |
+| BT4 | Pinterest (iOS and Android): tap a link in a pin                                                              | The in-app page (not the bare preview page), on iOS without "Open in the app"; "In-app browsers" shows Pinterest; record Android's User-Agent                         | —      |
+| BT5 | Telegram (iOS and Android), app installed and not: tap the link in a chat; open it from a mini app on Android | Chat, installed: Telegram opens the app (from its source code). Not installed: the redirect, as in Safari or Chrome. Mini app: the page without "Open in the app"     | —      |
+
+## Routing rules (decision 0039)
+
+> **Results: not executed.** Built and tested against the local Worker only, with User-Agent
+> strings from documentation and bug reports. Give a test link the rules Tablet → `/tablet`,
+> macOS → `/mac`, iOS (iPhone) and iPadOS below 17 → `/old-ios`, Languages `uk` → `/uk`, in that
+> order, with the app **not** installed. For each row also run **Test this link** with the same
+> choices and compare.
+
+| #   | Scenario                                                                                                    | Expected                                                                                     | Result |
+| --- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------ |
+| RR1 | iPad, Safari with its default settings                                                                      | `/mac`: a Mac's User-Agent (record it)                                                       | —      |
+| RR2 | The same iPad, Safari → "Request Mobile Website" (and Chrome on the iPad)                                   | `/tablet` (Chrome: record which)                                                             | —      |
+| RR3 | Android tablet under 10" in Chrome; a 10"+ tablet with 8 GB in Chrome; a Samsung tablet in Samsung Internet | Under 10": `/tablet`. 10"+: the desktop destination (Linux), record the User-Agent each sent | —      |
+| RR4 | iPhone on iOS 16 (or older) in Safari; an iPhone on iOS 26 in Safari, Chrome and Firefox                    | iOS 16: `/old-ios`. iOS 26: the store; record the version each browser reported              | —      |
+| RR5 | Android phone with the system language Ukrainian, then English first and Ukrainian second                   | `/uk`, then the store                                                                        | —      |
+| RR6 | Inside Instagram on an iPhone on iOS 16 or older                                                            | The in-app page; its "Continue" button leads to `/old-ios`                                   | —      |
+
+## Sign-in with Firebase Authentication (decision 0041)
+
+> **Results: partly executed.** Tested with locally signed tokens and unit tests. On production on
+> 2026-11-29 the owner signed up, confirmed and signed in, with the first version of the flow:
+> Firebase's own page, which led nowhere afterwards. The links now go on to Strybok's
+> `/auth/action` page, and the confirmation screen continues by itself; **F1–F6 below are
+> deferred, as the owner chose on 2026-11-29**.
+>
+> - **What F2 settles.** The emails ask Firebase to hand the code on to
+>   `https://app.strybok.com/auth/action?next=…` (`handleCodeInApp`), because Firebase refuses
+>   template changes, a custom action URL among them, on this project. Firebase's documentation
+>   is ambiguous about this for the web. If its own page still opens, record that; the page then
+>   sends the person on to `/auth/action`, which continues.
+> - **What you need.** The dashboard on `app.strybok.com` and two addresses you can read, one of
+>   them without an account.
+
+| #   | Scenario                                                                       | Expected                                                                                                                                                                                          | Result |
+| --- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| F1  | **Create an account** with the second address                                  | The "Confirm your email" screen names the address. An email from "Strybok" `<noreply@strybok.firebaseapp.com>` arrives (check spam too); **Send the link again** sends another one                | —      |
+| F2  | Open the email's link on **another device** (a phone), keep the first tab open | The link opens `app.strybok.com/auth/action` ("Email confirmed"), not a Google page. The first tab goes on to the dashboard by itself within a few seconds, without asking for the password again | —      |
+| F3  | Sign in with a wrong password, then with an address that has no account        | "Wrong email or password." both times                                                                                                                                                             | —      |
+| F4  | **Forgot your password?** with the first address, open the link                | `app.strybok.com/auth/action`, "Choose a new password" for that address; **Save and sign in** opens the dashboard; the old password no longer works                                               | —      |
+| F5  | Open the same reset link again; sign up from an invitation link and confirm    | "This link was used already, or it is not complete." with **Ask for a new link**; after the confirmation, the invitation page opens, not the overview                                             | —      |
+| F6  | **Create an account** again with the first address                             | "An account with this email address exists already…" (sign-up reveals it; record it)                                                                                                              | —      |
 
 ## Team members and invitations (decision 0023)
 
 > **Results: not executed.** Built and tested against the local database with the dev sign-in
-> and with locally signed tokens; never tried with real Supabase accounts or in production. Needs
-> two Supabase accounts with addresses you can read, in a throwaway workspace.
+> and with locally signed tokens; never tried with real Firebase accounts or in production. Needs
+> two Firebase accounts with confirmed addresses you can read (F1–F2), in a throwaway workspace.
+> T7 and T8 (the viewer role and the activity log, decision 0038) are not deployed yet.
 
 | #   | Scenario                                                                                                 | Expected                                                                                                                                                     | Result |
 | --- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
@@ -200,6 +282,8 @@ hostname was created at Cloudflare at claim time; the amended flow has **not bee
 | T4  | Owner: open the used link again; revoke a second invitation and open its link; let one expire (or SQL)   | "already been used" / "revoked" / "expired"; a day after expiry the link says "does not work" and the row is gone                                            | —      |
 | T5  | Owner transfers ownership to the member; the former owner leaves                                         | New owner sees export and deletion; the former owner is an admin, then gone; the activity lists every step, current members by address                       | —      |
 | T6  | Before T5: the owner tries **Leave and delete my data**; check the members page                          | Refused: the page says they are the only owner and offers to transfer or delete; the members page shows the member's real address                            | —      |
+| T7  | Owner invites the second account as **Viewer**; as the viewer: Apps, Links, a link, Setup, Activity      | Everything a member reads; no New link, Import CSV, selection, edit form or Disable; a note says why; the API answers 403 to a link creation                 | —      |
+| T8  | Owner: after T1–T7, open **Activity**; filter by Links, by the second account, by today's date           | Every step is listed with its actor's real address and the changed fields; the filters narrow it; "Load more" past 50 entries                                | —      |
 
 ## Workspace export and deletion (decision 0022)
 
@@ -207,12 +291,13 @@ hostname was created at Cloudflare at claim time; the amended flow has **not bee
 > never tried in production. Use a throwaway workspace: deletion cannot be undone from the
 > dashboard.
 
-| #   | Scenario                                                                                                                    | Expected                                                                                                                                                                                                                       | Result |
-| --- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
-| W1  | Workspace with an app, links (one with campaign defaults), an API key and an active custom domain: **Export**               | A file `strybok-<name>-<day>.json`, `"format": "strybok-export/1"`, `"complete": true`; everything the dashboard shows is in it; searching it finds no `ciphertext`, hash or `key_hash`                                        | —      |
-| W2  | Same workspace: **Delete workspace** with the exact name; then open a link on the managed hostname and on the custom domain | Both stop at once (404 page; the custom domain soon gives Cloudflare's own error); Custom Hostnames no longer lists it; for every table no row with the workspace's ids is left; `released_hostnames` has the managed hostname | —      |
-| W3  | **Leave and delete my data** with one workspace owned alone and, if possible, one shared with a second owner                | Signed out; the owned one is gone, the shared one stays with the other owner; signing in again works and shows no workspace. Ask hello@strybok.com to delete the sign-in record; record how long it took                       | —      |
-| W4  | On staging only: note the time, delete a test workspace, then restore D1 Time Travel to before the deletion                 | The workspace comes back (why a restore must be followed by deleting again what had been deleted after the restore point)                                                                                                      | —      |
+| #   | Scenario                                                                                                                                                              | Expected                                                                                                                                                                                                                                                                                                                            | Result |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| W1  | Workspace with an app, links (one with campaign defaults), an API key and an active custom domain: **Export**                                                         | A file `strybok-<name>-<day>.json`, `"format": "strybok-export/1"`, `"complete": true`; everything the dashboard shows is in it; searching it finds no `ciphertext`, hash or `key_hash`                                                                                                                                             | —      |
+| W2  | Same workspace: **Delete workspace** with the exact name; then open a link on the managed hostname and on the custom domain                                           | Both stop at once (404 page; the custom domain soon gives Cloudflare's own error); Custom Hostnames no longer lists it; for every table no row with the workspace's ids is left; `released_hostnames` has the managed hostname                                                                                                      | —      |
+| W3  | **Leave and delete my data** with one workspace owned alone and, if possible, one shared with a second owner                                                          | First with a wrong password: refused, nothing deleted. With the right one: "Your data and your sign-in record were deleted", signed out; the owned one is gone, the shared one stays with the other owner; signing in again says "Wrong email or password."; the account is gone from the Firebase console (Authentication → Users) | —      |
+| W4  | On staging only: note the time, delete a test workspace, then restore D1 Time Travel to before the deletion                                                           | The workspace comes back (why a restore must be followed by deleting again what had been deleted after the restore point)                                                                                                                                                                                                           | —      |
+| W5  | On staging (amendment of 2026-11-30): a throwaway workspace on Business with 12 custom domains that reached Cloudflare (their TXT records seen); **Delete workspace** | The answer (network panel) lists 10 `deleted` and 2 `retrying`; Custom Hostnames at Cloudflare still lists those 2; Workers Logs `workspace deleted` with `customDomainsRetrying: 2`; after the next daily run (03:17 UTC) both are gone from Cloudflare and from `custom_hostname_removals`                                        | —      |
 
 ## Web banner on a website (decision 0024)
 
@@ -233,6 +318,23 @@ hostname was created at Cloudflare at claim time; the amended flow has **not bee
 | B8  | A single-page app changes `strybok:link` on navigation; tap on the second page                           | The second page's link opens                                                                                  | —      |
 | B9  | The site's own strict CSP (`script-src` the link host only, no `'unsafe-inline'` for styles), Safari 17+ | Banner shown with its styles; nothing in the console but what the page itself causes                          | —      |
 | B10 | Light and dark mode, landscape, a phone with a notch, VoiceOver and TalkBack                             | Readable in both; clear of the notch; announced as a region with the title, a link and "Close"                | —      |
+
+## Web banner rules and languages (decision 0047)
+
+> **Results: not executed.** Built and tested with a simulated DOM, the local Worker and Chrome
+> with iPhone and Android user agents and a set `locale`; not deployed. Needs what B1–B10 need and
+> a test site with the pages `/product/1`, `/product/gift-cards`, `/about` and `/каталог/1`, one
+> version of it a single-page app. Give the banner the pages `/product/*` and `/каталог/*`, never
+> `/product/gift-cards*`, the default texts' language `en` and a translation `uk`.
+
+| #   | Scenario                                                                                                                      | Expected                                                                                                                                          | Result |
+| --- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| BR1 | iPhone, Safari, phone language Ukrainian: open `/product/1`, `/каталог/1`, `/about`, `/product/gift-cards`                    | The first two: the Ukrainian texts, and VoiceOver reads them in Ukrainian. The other two: no banner                                               | —      |
+| BR2 | Android, Chrome: the same pages with the phone in English (UK), then in French                                                | The English default texts on the first two both times; nothing on the others                                                                      | —      |
+| BR3 | The single-page app: from `/product/1` to `/product/gift-cards` and back, without changing its title; Safari, Chrome, Firefox | Chrome: the banner hides and comes back at once. Safari and Firefox: record when (at once with the Navigation API, else on going back or a touch) | —      |
+| BR4 | An Arabic translation, a phone in Arabic                                                                                      | The texts read from right to left; nothing overlaps                                                                                               | —      |
+| BR5 | Instagram's and Facebook's in-app browsers, iOS and Android, phone language Ukrainian                                         | Record which texts show: what these web views report as their languages                                                                           | —      |
+| BR6 | Staging only: roll the API back to the version before 0047, open the site; roll forward                                       | The banner with rules and a translation is switched off (no banner), a banner without them still shows; after rolling forward, both show again    | —      |
 
 ## API usage (decision 0027)
 
@@ -261,3 +363,88 @@ hostname was created at Cloudflare at claim time; the amended flow has **not bee
 | WH3 | Make the endpoint answer 500 (or 404); trigger an event; fix the endpoint                                                                                                | The delivery shows "Retrying" with the next attempt about 5 minutes later; the retry arrives 5–10 minutes after the first attempt; once fixed, the next retry succeeds and the endpoint is Active again; Workers Logs shows the retry run's counts       | —      |
 | WH4 | **Rotate secret**; send a test event; send another more than 24 hours later                                                                                              | First: two signatures, the new secret's first, both verify; later: only the new one                                                                                                                                                                      | —      |
 | WH5 | Try to add `https://api.strybok.com/x`, `https://<app>.strybok.link/x`, an IP address and an `http://` URL                                                               | Each refused with a message under the URL field; nothing is sent                                                                                                                                                                                         | —      |
+| WH6 | With path links on (decision 0033): open `https://<app>.strybok.link/<allowed route>?<payload key>=x&other=y&utm_source=t` on a desktop and a phone                      | One `link.clicked` each with `slug: null`, the kind's hidden link as `linkId`, `parameterLink` with the route and `{"<key>": "x"}`, `campaign.source` `t`; nothing of `other`; no `link.app_opened` when the app reports opening it                      | —      |
+
+## Idempotency keys (decision 0037)
+
+> **Results: not executed.** Built and tested against the local database and in a local browser
+> that lost the answers on purpose; not deployed. Use a throwaway API key with `links:write`, a
+> test application, and delete what the steps create.
+
+| #   | Scenario                                                                                                                                       | Expected                                                                                                                               | Result |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| IK1 | `POST /v1/apps/:appId/links` with `Idempotency-Key: "<new UUID>"` and a body without a slug, twice; then the same key with another `routePath` | 201 twice with the same link id, the second with `Idempotent-Replayed: true`; one link in the list; then `422 IDEMPOTENCY_KEY_REUSED`  | —      |
+| IK2 | The same as IK1 with `curl --max-time 0.05` for the first request (it gives up before the answer), then without the limit                      | The second gets the replay of a link that exists once — the first request finished after its client gave up                            | —      |
+| IK3 | In the dashboard with the browser's network panel open: create a link, an app, a custom domain, an API key and a webhook endpoint              | Each `POST` carries `Idempotency-Key` with a quoted UUID, a new one each time, and passes the CORS preflight; no `Idempotent-Replayed` | —      |
+| IK4 | Next day, after the daily job: `wrangler d1 execute DB --remote --command "SELECT count(*) FROM idempotency_keys"`; Workers Logs               | Only rows of the last 24 hours; the job logged `idempotency keys purged`; D1's rows written grew by about three per request with a key | —      |
+
+## Operator alerts (decision 0036)
+
+> **Results: not executed.** Built and tested with fakes of Telegram, a chat webhook and the
+> `send_email` binding; not deployed, and no message has gone to a real service. Needs the
+> operator account, a throwaway link, and at least one channel set up as in
+> deployment.md.
+
+| #   | Scenario                                                                                                                                 | Expected                                                                                                                                                                                                                                                             | Result |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| OA1 | Without any channel: send a report about the throwaway link through `https://api.strybok.com/report`, with an email address              | Operator → Alerts: "New abuse report: …" unread, with the link and the workspace; the tab and the status line count it; **Where alerts are sent** says every channel is not configured                                                                               | —      |
+| OA2 | Set up Telegram; **Send test alert**                                                                                                     | "Delivered in … ms"; the chat shows "Test alert from Strybok"; the channel says "Last delivery OK"                                                                                                                                                                   | —      |
+| OA3 | Send another report (with a description that names a person and an email address); wait up to five minutes                               | One message naming "New abuse report: …" with a link that opens that alert; neither the description, the address, the link nor the workspace's name is in it                                                                                                         | —      |
+| OA4 | Send three reports within a minute                                                                                                       | One message for all three about 5–10 minutes after the previous one, not three                                                                                                                                                                                       | —      |
+| OA5 | Set up email (Email Routing or Email Sending, a verified address, the binding); **Send test alert**, then a report                       | The test mail and an alert mail arrive at the verified address, from the configured sender, plain text; an unverified recipient shows `E_RECIPIENT_…` instead                                                                                                        | —      |
+| OA6 | Set up a Slack or Discord webhook; **Send test alert**; break the URL (a wrong secret) and send a report                                 | The test arrives; with the wrong URL the channel shows "Last attempt failed …: http_4xx", Workers Logs `operator alert delivery failed`, and retries after 5, 10, 20 … minutes                                                                                       | —      |
+| OA7 | The next morning                                                                                                                         | A "Daily summary for <yesterday> (UTC)" alert, sent to the channels a few minutes after 03:17 UTC; old reports are counted as open until closed                                                                                                                      | —      |
+| OA8 | After P4 (Enterprise with 2 opens a month, the link opened three times): the next morning, after the daily job (amendment of 2026-11-30) | "A workspace reached the opens its Enterprise plan includes: 3 of 2 in <month> (UTC), counted through <yesterday>", with the workspace and **Find the workspace**; one message naming it, without the workspace's name; nothing new for that month the morning after | —      |
+| OA9 | P6's workspace, at the daily run that pauses its new links; then `OPERATOR_ALERT_MUTED` set to the types of OA8 and OA9 (decision 0036)  | "New links paused for a workspace on <day> (UTC): … in <month> and <month>", sent once, not again on the following days; while muted, both types are listed under Operator → Alerts and sent nowhere                                                                 | —      |
+
+## Plans and limits (decision 0042)
+
+> **Results: not executed.** Built and tested against the local database and in a local browser;
+> not deployed. Needs the operator account, a throwaway workspace of a second account (its owner)
+> and a link of it with a desktop fallback. The pause of new links needs two whole calendar
+> months over the limit, so P6 can only be watched on production over months, or on staging with
+> the dates of the database moved by hand.
+
+| #   | Scenario                                                                                                                                                                                                   | Expected                                                                                                                                                                                                                               | Result |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| P1  | As the owner: **Plan**; then as a viewer of the same workspace                                                                                                                                             | Free, $0, a bar for opens this month (UTC), apps (of 2), custom domains (of 1) and members with pending invitations (of 3); every plan side by side; the owner gets **Write to hello@strybok.com**, the viewer is told to ask an owner | —      |
+| P2  | Create a second app, then a third; add a second custom domain; invite people until Members says 3 of 3, then one more                                                                                      | The second app is created, the third refused on the page with "The Free plan includes 2 apps per workspace…" and a link to the plan; the same for the domain and the third invitation; nothing was created                             | —      |
+| P3  | As the operator: **Workspaces** → the workspace → **Change plan** → Pro, with a reason; then back to Free                                                                                                  | The badge says Pro, then Free; **Audit log** has both with the reason; the workspace's **Activity** says "Strybok changed the plan from Free to Pro" without the reason; the apps, domain and members created on Pro stay              | —      |
+| P4  | As the operator: Enterprise with 2 opens a month; open the link three times in a desktop browser; reload the dashboard as the owner after each open                                                        | After two opens a yellow notice "100 % of this month's opens used: 2 of 2"; after three a red one, "More opens this month than the Enterprise plan includes: 3 of 2"; the link still redirects; members see no notice                  | —      |
+| P5  | The next morning, after the daily job (03:17 UTC): `wrangler d1 execute DB --remote --command "SELECT * FROM workspace_daily_opens WHERE organization_id = '<id>'"`                                        | Yesterday's row with the browser and app opens of the workspace, the same numbers as its analytics; the Plan page's numbers unchanged; Workers Logs `plans maintained`                                                                 | —      |
+| P6  | Two whole calendar months over the limit (staging, dates moved by hand, or production over months); the first daily job of the next month                                                                  | New links refused from the dashboard, an API key, the MCP server and a CSV import with "New links are paused…"; links still open and can be changed; links from the app still created; a plan change allows them again                 | —      |
+| P7  | Amendment of 2026-11-30, a Free workspace with one app: two app creations at the same moment with the owner's token (`curl … & curl … & wait`); then, with Members at 2 of 3, two invitations the same way | One `201` and one `403 PLAN_LIMIT_REACHED` each time, never two `201`; the Plan page says 2 of 2 apps and 3 of 3 members                                                                                                               | —      |
+
+## Application deletion (decision 0043)
+
+> **Results: not executed.** Built and tested against the local database, a fake Cloudflare and
+> in a local browser; not deployed. Use a throwaway app of a throwaway workspace with a second
+> account as its admin: a deletion cannot be undone from the dashboard.
+
+| #   | Scenario                                                                                                                                                                                                          | Expected                                                                                                                                                                                                                                                                                                            | Result |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| AD1 | As the admin: the app's **Setup** page; then `curl -X DELETE https://api.strybok.com/v1/apps/<id>` with the admin's token, and with an API key of the workspace                                                   | No "Delete this application" section; `403 FORBIDDEN` with `requiredRole: owner`; the key gets `403` too; the app is still there                                                                                                                                                                                    | —      |
+| AD2 | As the owner, an app with two links (one disabled), an active custom domain and a few opens today: its **Setup** page                                                                                             | **Delete this application** at the bottom says "Its 2 links are deleted. The one that works now stops working at once, also where it was shared…"; names the custom domain, the analytics, the hostname never reused, the export, the 7 days; the button stays off until the exact name is typed and the box ticked | —      |
+| AD3 | Delete it; open its link on the managed hostname, on the alternate hostname and on the custom domain; `GET /v1/public/resolve?url=<link>`                                                                         | The apps list with "<name> was deleted. Delete the DNS records (TXT and CNAME) of …"; the 404 page on both Strybok hostnames, `404 LINK_NOT_FOUND`, the custom domain soon gives Cloudflare's own error; Custom Hostnames at Cloudflare no longer lists it; `released_hostnames` has the managed hostname           | —      |
+| AD4 | **Activity**; the **Plan** page before and after AD3, and again after the next daily run (03:17 UTC)                                                                                                              | "… deleted the app <name> with 2 links (<hostname>, never given to anyone else)" and the custom domain removed with its app; apps and custom domains one fewer on the Plan page, the month's opens unchanged both times; the app's opens in `deleted_app_opens` of `workspace_daily_opens`                          | —      |
+| AD5 | `wrangler d1 execute DB --remote --command "SELECT count(*) FROM links WHERE application_id = '<id>'"`, and the same for every table of `APPLICATION_TABLES`; the workspace's other app, its members and API keys | 0 rows everywhere; the other app's links still open; members and keys unchanged; Workers Logs `application deleted` with the two ids                                                                                                                                                                                | —      |
+
+## Pages in the visitor's language (decision 0046)
+
+> **Results: not executed.** Built and tested against the local Worker only, in Chrome set to
+> Ukrainian, English and German; no phone, no in-app browser, and no Ukrainian speaker but the
+> author has read the pages. Needs a test link with a title of your own, an application with both
+> store URLs, and a phone whose system language you can switch between Ukrainian and English. For
+> each row note the phone's, the app's and the browser's language settings: Strybok keeps no
+> record of the language a browser sent.
+
+| #   | Scenario                                                                                                                                                                  | Expected                                                                                                                                                                          | Result |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| PL1 | A Ukrainian speaker reads every page: the landing page on iOS and Android (in-app and with "Always show the landing page"), desktop, copy link, 404, 410, the report form | Nothing sounds translated or wrong; mark each sentence to change. The pages whole are in `apps/api/test/__snapshots__/page-languages.test.ts.snap`                                | —      |
+| PL2 | Android phone in Ukrainian, app not installed, "Always show the landing page" on: open the link in Chrome; then the phone in English                                      | «Відкрити в застосунку», «Завантажити з Google Play», the link's own title as written; in English "Open in the app", "Get it on Google Play"                                      | —      |
+| PL3 | The link inside Instagram and Facebook (iOS and Android) on a phone in Ukrainian; then each app set to another language than the phone                                    | The in-app page in Ukrainian; record which language each app's browser sends (the app's or the phone's), and whether the menu matches «Через меню … відкрийте посилання в Safari» | —      |
+| PL4 | iPhone in Ukrainian, "Copy link and get the app" on: open the link in Safari, then with content blockers on                                                               | «Скопіювати посилання й завантажити застосунок» and «Завантажити застосунок без копіювання»; with blockers the page is Ukrainian too, with «Завантажити в App Store»              | —      |
+| PL5 | Desktop Chrome with languages German then Ukrainian; then English then Ukrainian; then only Russian                                                                       | Ukrainian (with «Відскануйте код телефоном…» under the code); English; English                                                                                                    | —      |
+| PL6 | From a Ukrainian page tap «Поскаржитися на посилання»; send the form with only spaces as the description, then properly                                                   | The form in Ukrainian with the link filled in; «Опишіть, що ви побачили»; «Дякуємо»; the operators' alert as for any report                                                       | —      |
+| PL7 | In Ukrainian: a disabled link and a slug that does not exist                                                                                                              | «Посилання недоступне» (410) and «Посилання не знайдено» (404)                                                                                                                    | —      |
+| PL8 | VoiceOver and TalkBack on a Ukrainian page whose link title is English                                                                                                    | Record how the English title is read (the page's `lang` is `uk`)                                                                                                                  | —      |

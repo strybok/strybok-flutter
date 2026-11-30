@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:strybok/src/idempotency.dart' show keyInUsePause;
 import 'package:strybok/strybok.dart';
 import 'package:strybok/testing.dart';
 
@@ -20,6 +21,25 @@ http.Response created({int status = 201, String route = '/product/42'}) => http.
     'url': 'https://$host/aB3dE5fG',
   }),
   status,
+);
+
+/// The answer of the service while an earlier request with the same key still runs (decision 0037).
+http.Response keyInUse({String? retryAfter = '0'}) => http.Response(
+  jsonEncode({
+    'error': {
+      'code': 'IDEMPOTENCY_KEY_IN_USE',
+      'message':
+          'A request with this Idempotency-Key is still being processed. Send it again in a moment.',
+      'details': {'retryAfterSeconds': 1},
+    },
+  }),
+  409,
+  headers: {'retry-after': ?retryAfter},
+);
+
+/// `Idempotency-Key` as `createLink` sends it: a lower-case random UUID v4 in quotes.
+final idempotencyKey = RegExp(
+  r'^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$',
 );
 
 /// Records every request and answers with [handler].
@@ -102,6 +122,7 @@ void main() {
       expect(request.headers['content-type'], 'application/json');
       expect(request.headers['accept'], 'application/json');
       expect(request.headers['x-strybok-key'], key);
+      expect(request.headers['idempotency-key'], matches(idempotencyKey));
       expect(
         request.headers.keys.map((name) => name.toLowerCase()),
         isNot(contains('authorization')),
@@ -418,6 +439,153 @@ void main() {
     });
   });
 
+  group('Idempotency-Key (decision 0037)', () {
+    List<String?> keys(Api api_) => [for (final r in api_.requests) r.headers['idempotency-key']];
+
+    test('the same key is sent on every attempt of one call', () async {
+      var calls = 0;
+      final api_ = Api((_) {
+        switch (++calls) {
+          case 1:
+            return http.Response('', 503);
+          case 2:
+            return Completer<http.Response>().future;
+          case 3:
+            throw http.ClientException('connection reset');
+          default:
+            return created();
+        }
+      });
+      await sdk(api_, maxRetries: 3).createLink('/product/42');
+      expect(keys(api_), hasLength(4));
+      expect(keys(api_).first, matches(idempotencyKey));
+      expect(keys(api_).toSet(), hasLength(1));
+    });
+
+    test('a new key is sent with every call, also for the same content', () async {
+      final api_ = Api();
+      final instance = sdk(api_);
+      await instance.createLink('/product/42', title: 'Red shoes');
+      await instance.createLink('/product/42', title: 'Red shoes');
+      await Future.wait([instance.createLink('/a'), instance.createLink('/a')]);
+      expect(keys(api_), hasLength(4));
+      expect(keys(api_), everyElement(matches(idempotencyKey)));
+      expect(keys(api_).toSet(), hasLength(4));
+    });
+
+    test(
+      '409 IDEMPOTENCY_KEY_IN_USE is retried with the same key and the answer returned',
+      () async {
+        var calls = 0;
+        final api_ = Api((_) => ++calls == 1 ? keyInUse() : created());
+        final link = await sdk(api_).createLink('/product/42');
+        expect(link.slug, 'aB3dE5fG');
+        expect(api_.requests, hasLength(2));
+        expect(api_.requests[1].headers, api_.requests[0].headers);
+        expect(api_.requests[1].bodyBytes, api_.requests[0].bodyBytes);
+      },
+    );
+
+    test('the replayed answer of an earlier attempt is a success, 201 or 200', () async {
+      for (final status in [201, 200]) {
+        var calls = 0;
+        final api_ = Api(
+          (_) => ++calls == 1
+              ? http.Response('', 502)
+              : http.Response(
+                  created(status: status).body,
+                  status,
+                  headers: {'idempotent-replayed': 'true'},
+                ),
+        );
+        final link = await sdk(api_).createLink('/product/42');
+        expect(link.linkId, 'link_9');
+        expect(keys(api_).toSet(), hasLength(1));
+      }
+    });
+
+    test('409 IDEMPOTENCY_KEY_IN_USE counts against maxRetries, then is a server error', () async {
+      final api_ = Api((_) => keyInUse());
+      final error = await failure(() => sdk(api_).createLink('/product/42'));
+      expect(error, isA<StrybokServerException>().having((e) => e.statusCode, 'statusCode', 409));
+      expect(api_.requests, hasLength(3));
+      expect(keys(api_).toSet(), hasLength(1));
+
+      var calls = 0;
+      final mixed = Api((_) => ++calls == 1 ? http.Response('', 500) : keyInUse());
+      final last = await failure(() => sdk(mixed, maxRetries: 1).createLink('/product/42'));
+      expect(last, isA<StrybokServerException>().having((e) => e.statusCode, 'statusCode', 409));
+      expect(mixed.requests, hasLength(2));
+
+      final once = Api((_) => keyInUse());
+      await failure(() => sdk(once, maxRetries: 0).createLink('/product/42'));
+      expect(once.requests, hasLength(1));
+    });
+
+    test('a 409 with another code or none is not retried', () async {
+      for (final body in [
+        '{"error":{"code":"CONFLICT","message":"No"}}',
+        '{"error":{"code":42}}',
+        '{"code":"IDEMPOTENCY_KEY_IN_USE"}',
+        'IDEMPOTENCY_KEY_IN_USE',
+        '',
+      ]) {
+        final api_ = Api((_) => http.Response(body, 409));
+        final error = await failure(() => sdk(api_, maxRetries: 3).createLink('/product/42'));
+        expect(error, isA<StrybokServerException>().having((e) => e.statusCode, 'statusCode', 409));
+        expect(api_.requests, hasLength(1), reason: body);
+      }
+    });
+
+    test('waits the Retry-After of a 409 when it is longer than the usual pause', () async {
+      final times = <DateTime>[];
+      final api_ = Api((_) {
+        times.add(DateTime.now());
+        return times.length == 1 ? keyInUse(retryAfter: '1') : created();
+      });
+      await sdk(api_).createLink('/product/42');
+      expect(times, hasLength(2));
+      expect(
+        times[1].difference(times[0]),
+        greaterThanOrEqualTo(const Duration(milliseconds: 950)),
+      );
+    });
+
+    test('the Retry-After of a 409 counts up to 5 seconds', () {
+      expect(keyInUsePause(keyInUse(retryAfter: '2')), const Duration(seconds: 2));
+      expect(keyInUsePause(keyInUse(retryAfter: ' 1 ')), const Duration(seconds: 1));
+      expect(keyInUsePause(keyInUse(retryAfter: '3600')), const Duration(seconds: 5));
+      expect(keyInUsePause(keyInUse(retryAfter: 'soon')), Duration.zero);
+      expect(keyInUsePause(keyInUse(retryAfter: '-3')), Duration.zero);
+      expect(keyInUsePause(keyInUse(retryAfter: null)), Duration.zero);
+      expect(keyInUsePause(http.Response('{"error":{"code":"CONFLICT"}}', 409)), isNull);
+      expect(keyInUsePause(http.Response('not json', 409)), isNull);
+      expect(keyInUsePause(http.Response('', 503)), isNull);
+    });
+
+    test('422 IDEMPOTENCY_KEY_REUSED is a validation error and is not retried', () async {
+      const message =
+          'This Idempotency-Key was already used for a different request. '
+          'Send a new key with every new request.';
+      final api_ = Api(
+        (_) => http.Response(
+          jsonEncode({
+            'error': {'code': 'IDEMPOTENCY_KEY_REUSED', 'message': message},
+          }),
+          422,
+        ),
+      );
+      final error = await failure(() => sdk(api_, maxRetries: 3).createLink('/product/42'));
+      expect(
+        error,
+        isA<StrybokValidationException>()
+            .having((e) => e.message, 'message', message)
+            .having((e) => e.issues, 'issues', isEmpty),
+      );
+      expect(api_.requests, hasLength(1));
+    });
+  });
+
   group('checks before any network call', () {
     test('a missing or empty client key is StrybokUnauthorizedException', () async {
       for (final clientKey in [null, '']) {
@@ -585,6 +753,11 @@ void main() {
         api_.requests.where((r) => r.headers.keys.any((h) => h.toLowerCase() == 'x-strybok-key')),
         isEmpty,
         reason: 'the key is sent with createLink only',
+      );
+      expect(
+        api_.requests.where((r) => r.headers.keys.any((h) => h.toLowerCase() == 'idempotency-key')),
+        isEmpty,
+        reason: 'an Idempotency-Key is sent with createLink only',
       );
     });
 

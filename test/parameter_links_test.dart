@@ -336,7 +336,7 @@ void main() {
       );
       expect(event['linkId'], 'plk_firebase');
       expect(event['type'], 'app_open');
-      expect(event['sdkVersion'], '0.4.0');
+      expect(event['sdkVersion'], '0.5.0');
       expect(event['campaign'], {'source': 'mail'});
     });
 
@@ -457,15 +457,25 @@ void main() {
     });
   });
 
-  group('deferred links keep the slug rule', () {
+  // Decision 0045: the server offers deferred links of path links and long links too. So the url
+  // of a redeem or match answer, and a link pasted on iOS, pass the rules of links without an API
+  // call (one slug segment, a route path or a long link) whether or not the option is set. Before,
+  // they had to have one slug segment.
+  group('deferred links of links without an API call', () {
     setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.android);
     tearDown(() => debugDefaultTargetPlatformOverride = null);
 
+    const pathLink = 'https://$host/product/42?id=7';
+    const longLink = 'https://$host/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7';
+    final otherId = 'dc_${'Z' * 32}';
+
     http.Response deferred(String url, {String? matched}) => http.Response(
       jsonEncode({
-        'linkId': 'link_7',
+        'linkId': 'plk_paths',
         'appId': 'app_1',
-        'routePath': '/promo/42',
+        'routePath': '/product/42',
+        'payload': {'id': '7'},
+        'campaign': {'source': 'mail'},
         'url': url,
         'deferred': true,
         'matched': ?matched,
@@ -476,44 +486,187 @@ void main() {
     InstallReferrerSource referrer() =>
         () async => const InstallReferrerAnswer.referrer('strybok_click=$clickId');
 
-    for (final url in [
-      'https://$host/product/42',
-      'https://$host/',
-      'https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp',
-    ]) {
-      test('a redeem answer with the URL $url is refused', () async {
-        final api_ = Api()..onRedeem = (_) => deferred(url);
-        final instance = sdk(api_, deferredLinks: true, installReferrerSources: [referrer()]);
+    /// [received] holds exactly the link of the answer [deferred] gave for [url].
+    void expectDelivered(List<ResolvedDeepLink> received, String url, {bool guessed = false}) {
+      final link = received.single;
+      expect(link.uri, Uri.parse(url));
+      expect('${link.uri}', url);
+      expect(link.linkId, 'plk_paths');
+      expect(link.appId, 'app_1');
+      // The answer's, never read from the URL.
+      expect(link.routePath, '/product/42');
+      expect(link.payload, {'id': '7'});
+      expect(link.campaign, const LinkCampaign(source: 'mail'));
+      expect(link.isDeferred, isTrue);
+      expect(link.isProbabilisticMatch, guessed);
+    }
+
+    for (final option in [null, keys]) {
+      final withOption = option == null ? 'without the option' : 'with the option';
+
+      for (final url in [
+        pathLink,
+        longLink,
+        'https://$host/promo42?id=7',
+        'https://$host/',
+        'https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp',
+      ]) {
+        test('Android: a redeem answer with the url $url is delivered, $withOption', () async {
+          final api_ = Api()..onRedeem = (_) => deferred(url);
+          final instance = sdk(
+            api_,
+            parameterLinks: option,
+            deferredLinks: true,
+            installReferrerSources: [referrer()],
+          );
+          final received = <ResolvedDeepLink>[];
+          instance.links.listen(received.add);
+          await instance.initialize();
+          await statusReached(instance, DeferredLinkStatus.delivered);
+          await settle();
+          expect(api_.redeems, hasLength(1));
+          expectDelivered(received, url);
+          expect(api_.resolves, isEmpty, reason: 'the server has already read the link');
+          expect(api_.events, isEmpty);
+        });
+      }
+
+      for (final url in [
+        'https://evil.example.com/product/42?id=7',
+        'https://$host/favicon.ico',
+        'https://$host/.well-known/assetlinks.json',
+        'https://$host/product//42',
+        'https://$host/product/../42',
+        'https://$host/product/%2E%2E/42',
+        'http://$host/product/42?id=7',
+        'https://$host:8443/product/42',
+        'https://$host/?link=javascript%3Aalert(1)',
+      ]) {
+        test('Android: a redeem answer with the url $url is refused, $withOption', () async {
+          final api_ = Api()..onRedeem = (_) => deferred(url);
+          final instance = sdk(
+            api_,
+            parameterLinks: option,
+            deferredLinks: true,
+            installReferrerSources: [referrer()],
+          );
+          final received = <ResolvedDeepLink>[];
+          instance.links.listen(received.add);
+          await instance.initialize();
+          await statusReached(instance, DeferredLinkStatus.failed);
+          await settle();
+          expect(api_.redeems, hasLength(1));
+          expect(received, isEmpty);
+        });
+      }
+
+      test('iOS: a pasted path link or long link is redeemed, $withOption', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        const longAnswer = 'https://$host/?link=https%3A%2F%2Fexample.com%2Fp';
+        for (final MapEntry(key: pasted, value: url) in {
+          'https://$host/product/42?id=7&strybok_click=$clickId': pathLink,
+          'https://$host/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=$clickId': longAnswer,
+          // The id next to `link` counts, never one inside the deep link.
+          'https://$host/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D$otherId'
+                  '&strybok_click=$clickId':
+              longAnswer,
+        }.entries) {
+          final api_ = Api()..onRedeem = (_) => deferred(url);
+          final instance = sdk(api_, parameterLinks: option, deferredLinks: true);
+          final received = <ResolvedDeepLink>[];
+          instance.links.listen(received.add);
+          expect(await instance.redeemPastedLink(pasted), PastedLinkResult.delivered);
+          await settle();
+          // Only the click id is sent, never the pasted URL.
+          expect(
+            api_.redeems.single.body,
+            '{"platform":"ios","clickId":"$clickId","bundleId":"com.example.App",'
+            '"sdkVersion":"0.5.0"}',
+            reason: pasted,
+          );
+          expectDelivered(received, url);
+          expect(instance.deferredLinkStatus, DeferredLinkStatus.delivered);
+          expect(api_.resolves, isEmpty);
+          expect(api_.events, isEmpty);
+        }
+      });
+
+      test('iOS: a pasted text whose own query has no click id is notOurs, $withOption', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        final api_ = Api()..onRedeem = (_) => deferred(pathLink);
+        final instance = sdk(api_, parameterLinks: option, deferredLinks: true);
+        for (final pasted in [
+          // The only click id is inside the deep link.
+          'https://$host/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D$clickId',
+          'https://$host/?link=https://example.com/p?strybok_click=$clickId',
+          'https://$host/favicon.ico?strybok_click=$clickId',
+          'https://$host/product//42?strybok_click=$clickId',
+          // Uri.parse would make this the slug /promo42.
+          'https://$host/a/../promo42?strybok_click=$clickId',
+          'https://$host/?link=javascript%3Aalert(1)&strybok_click=$clickId',
+          'https://evil.example.com/product/42?strybok_click=$clickId',
+          'http://$host/product/42?strybok_click=$clickId',
+          'https://$host/product/42?id=7#strybok_click=$clickId',
+        ]) {
+          expect(await instance.redeemPastedLink(pasted), PastedLinkResult.notOurs, reason: pasted);
+        }
+        expect(api_.redeems, isEmpty);
+      });
+
+      test('iOS: a match answer with a path link is delivered, $withOption', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        final api_ = Api()..onMatch = (_) => deferred(pathLink, matched: 'probabilistic');
+        final instance = sdk(
+          api_,
+          parameterLinks: option,
+          deferredLinks: true,
+          allowProbabilisticMatching: true,
+        );
         final received = <ResolvedDeepLink>[];
         instance.links.listen(received.add);
         await instance.initialize();
-        await statusReached(instance, DeferredLinkStatus.failed);
+        await statusReached(instance, DeferredLinkStatus.delivered);
         await settle();
-        expect(api_.redeems, hasLength(1));
+        expect(api_.matches, hasLength(1));
+        expectDelivered(received, pathLink, guessed: true);
+      });
+
+      test('iOS: an answer whose url is no link fails, pasted or matched, $withOption', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        final received = <ResolvedDeepLink>[];
+        final pasteApi = Api()..onRedeem = (_) => deferred('https://$host/favicon.ico');
+        final paste = sdk(pasteApi, parameterLinks: option, deferredLinks: true);
+        paste.links.listen(received.add);
+        expect(
+          await paste.redeemPastedLink('https://$host/promo42?strybok_click=$clickId'),
+          PastedLinkResult.failed,
+        );
+
+        final matchApi = Api()
+          ..onMatch = (_) => deferred('https://$host/a//b', matched: 'probabilistic');
+        final match = sdk(
+          matchApi,
+          parameterLinks: option,
+          deferredLinks: true,
+          allowProbabilisticMatching: true,
+        );
+        match.links.listen(received.add);
+        await match.initialize();
+        await statusReached(match, DeferredLinkStatus.failed);
+        await settle();
+        expect(pasteApi.redeems, hasLength(1));
+        expect(matchApi.matches, hasLength(1));
         expect(received, isEmpty);
       });
     }
 
-    test('a redeem answer with a slug is delivered, with the option set', () async {
-      final api_ = Api()..onRedeem = (_) => deferred('https://$host/promo42?id=7');
-      final instance = sdk(api_, deferredLinks: true, installReferrerSources: [referrer()]);
-      final received = <ResolvedDeepLink>[];
-      instance.links.listen(received.add);
-      await instance.initialize();
-      await statusReached(instance, DeferredLinkStatus.delivered);
-      await settle();
-      expect(received.single.isDeferred, isTrue);
-      expect(received.single.routePath, '/promo/42');
-      expect(api_.resolves, isEmpty);
-    });
-
     test('a path link that opened the app supersedes the deferred link', () async {
-      final api_ = Api()..onRedeem = (_) => deferred('https://$host/promo42');
+      final api_ = Api()..onRedeem = (_) => deferred(pathLink);
       final instance = sdk(
         api_,
         deferredLinks: true,
         installReferrerSources: [referrer()],
-        source: FakeLinkSource(initialLinkString: 'https://$host/product/42?id=7'),
+        source: FakeLinkSource(initialLinkString: pathLink),
       );
       await instance.initialize();
       await statusReached(instance, DeferredLinkStatus.superseded);
@@ -521,47 +674,22 @@ void main() {
       expect(api_.resolves, hasLength(1));
     });
 
-    test('iOS: a pasted link with several segments is notOurs, without a request', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      final api_ = Api()..onRedeem = (_) => deferred('https://$host/promo42');
-      final instance = sdk(api_, deferredLinks: true);
-      expect(
-        await instance.redeemPastedLink('https://$host/product/42?strybok_click=$clickId'),
-        PastedLinkResult.notOurs,
+    test('without the option a tapped path link is still not ours; a deferred one is', () async {
+      final api_ = Api()..onRedeem = (_) => deferred(pathLink);
+      final instance = sdk(
+        api_,
+        parameterLinks: null,
+        deferredLinks: true,
+        installReferrerSources: [referrer()],
+        source: FakeLinkSource(initialLinkString: pathLink),
       );
-      expect(api_.redeems, isEmpty);
-      expect(
-        await instance.redeemPastedLink('https://$host/promo42?strybok_click=$clickId'),
-        PastedLinkResult.delivered,
-      );
-    });
-
-    test('iOS: a pasted link whose answer has several segments fails', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      final api_ = Api()..onRedeem = (_) => deferred('https://$host/product/42');
-      final instance = sdk(api_, deferredLinks: true);
-      final received = <ResolvedDeepLink>[];
-      instance.links.listen(received.add);
-      expect(
-        await instance.redeemPastedLink('https://$host/promo42?strybok_click=$clickId'),
-        PastedLinkResult.failed,
-      );
-      await settle();
-      expect(received, isEmpty);
-    });
-
-    test('iOS: a match whose answer has several segments fails', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      final api_ = Api()
-        ..onMatch = (_) => deferred('https://$host/product/42', matched: 'probabilistic');
-      final instance = sdk(api_, deferredLinks: true, allowProbabilisticMatching: true);
       final received = <ResolvedDeepLink>[];
       instance.links.listen(received.add);
       await instance.initialize();
-      await statusReached(instance, DeferredLinkStatus.failed);
+      await statusReached(instance, DeferredLinkStatus.delivered);
       await settle();
-      expect(api_.matches, hasLength(1));
-      expect(received, isEmpty);
+      expect(api_.resolves, isEmpty, reason: 'a tapped path link needs the option, as before');
+      expectDelivered(received, pathLink);
     });
   });
 

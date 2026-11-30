@@ -332,7 +332,7 @@ void main() {
       expect(request.headers['accept'], 'application/json');
       expect(
         request.body,
-        '{"platform":"android","clickId":"$clickId","packageName":"$package","sdkVersion":"0.4.0"}',
+        '{"platform":"android","clickId":"$clickId","packageName":"$package","sdkVersion":"0.5.0"}',
       );
 
       final link = links.single;
@@ -605,7 +605,9 @@ void main() {
       'deferred missing': deferredOk(deferred: null),
       'deferred not true': deferredOk(deferred: 'true'),
       'url on a foreign host': deferredOk(url: 'https://evil.example.com/invite777'),
-      'url that is not a link': deferredOk(url: 'https://$host/a/b'),
+      // A path of several segments is a link (decision 0045); these are not.
+      'url that is not a link': deferredOk(url: 'https://$host/a//b'),
+      'url with a dot segment': deferredOk(url: 'https://$host/a/../invite777'),
       'url with http': deferredOk(url: 'http://$host/invite777'),
       'routePath without slash': deferredOk(route: 'invite'),
       'routePath with two slashes': deferredOk(route: '//evil.example.com'),
@@ -1033,7 +1035,7 @@ void main() {
       expect(request.headers['accept'], 'application/json');
       expect(
         request.body,
-        '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.4.0"}',
+        '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.5.0"}',
       );
       expect(links, hasLength(2));
       expect(links.last.uri, Uri.parse('https://$host/invite777'));
@@ -1073,7 +1075,9 @@ void main() {
       'http://$host/invite777?strybok_click=$clickId',
       'https://$host:8443/invite777?strybok_click=$clickId',
       'https://user@$host/invite777?strybok_click=$clickId',
-      'https://$host/a/b?strybok_click=$clickId',
+      'https://$host/a//b?strybok_click=$clickId',
+      'https://$host/a/../invite777?strybok_click=$clickId',
+      'https://$host/favicon.ico?strybok_click=$clickId',
       'see https://$host/invite777?strybok_click=$clickId',
       'strybok_click=$clickId',
     ];
@@ -1102,6 +1106,20 @@ void main() {
         expect((jsonDecode(api.redeems.single.body) as Map)['clickId'], clickId);
       },
     );
+
+    test('a copied path link or long link is ours too, without parameterLinks', () async {
+      for (final text in [
+        'https://$host/a/b?id=7&strybok_click=$clickId',
+        'https://$host/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=$clickId',
+      ]) {
+        final api = Api();
+        expect(await sdk(api).redeemPastedLink(text), PastedLinkResult.delivered, reason: text);
+        expect(
+          api.redeems.single.body,
+          '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.5.0"}',
+        );
+      }
+    });
 
     for (final status in [404, 400, 410, 422]) {
       test('$status → notFound, done; pasting again is alreadyHandled', () async {
@@ -1269,7 +1287,7 @@ void main() {
       expect(
         request.body,
         '{"platform":"ios","bundleId":"$bundle","deviceFamily":"iphone","locale":"en-GB",'
-        '"sdkVersion":"0.4.0"}',
+        '"sdkVersion":"0.5.0"}',
       );
       expect(links.single.isDeferred, isTrue);
       expect(links.single.isProbabilisticMatch, isTrue);

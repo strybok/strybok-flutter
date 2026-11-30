@@ -173,14 +173,23 @@ How it works:
 
 1. Instead of the redirect to the App Store, iOS visitors see a page with a **Copy link and get
    the app** button and a sentence saying that it replaces their clipboard. Tapping it copies
-   `https://<your link host>/<slug>?strybok_click=dc_…` and opens the App Store. The page also
-   has a plain store button ("Get the app without copying") and shows the link as text, so it
-   works without script.
+   `https://<your link host>/<slug>?strybok_click=dc_…` (for a path link or a Firebase long link,
+   that link with the code) and opens the App Store. The page also has a plain store button ("Get
+   the app without copying") and shows the link as text, so it works without script.
 2. In your app, on the first screen or in onboarding, you show a paste button — Apple's
    `UIPasteControl` (iOS 16 or later; no permission alert) — and pass what the person pasted to
    the SDK's `redeemPastedLink`. The SDK never reads the clipboard itself. If the pasted text is
    a link of your app with a valid code, the SDK exchanges the code once and delivers the link
    like any other, marked `isDeferred`.
+
+[Links without an API call](./sdk-contract.md#links-without-an-api-call) — path links such as
+`https://<your link host>/product/42?id=7` and Firebase long links — get this option too
+(decision 0045), but never probabilistic matching.
+The app restores them with the iOS SDK (Swift) or Kotlin Multiplatform **0.6.0**, or another SDK
+**0.5.0**, whether or not it sets the `parameterLinks` option. These versions are not released yet
+and are covered by unit tests only. Earlier versions restore only path links of one segment: for a
+path link of several segments or a long link, `redeemPastedLink` answers `notOurs` and nothing is
+sent. See [Deferred links of these links](./sdk-contract.md#deferred-links-of-these-links).
 
 What it costs:
 

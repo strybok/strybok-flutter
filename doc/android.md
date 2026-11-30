@@ -143,6 +143,13 @@ behaviour is in the [SDK contract](./sdk-contract.md#deferred-links-optional-and
 and only the Google Play row is written against the store's own documentation. Design:
 decision 0019.
 
+Path links and Firebase long links (links without an API call) can be restored as well: the
+Android SDK and Kotlin Multiplatform 0.6.0 deliver them with or without their `parameterLinks`
+option. Older versions deliver only those whose path is one segment; for any other the code is
+used up and the person lands on the app's first screen. This is covered by unit tests only. The
+other SDKs and the exact rule are in the
+[SDK contract](./sdk-contract.md#deferred-links-of-these-links).
+
 **What it does.** A person without your app taps a link and is sent to your store page. Strybok
 adds a random, single-use code to that store URL. The store keeps it through the installation
 and hands it to your app, the SDK exchanges it for the link, and your app opens the right
