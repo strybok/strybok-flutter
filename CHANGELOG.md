@@ -1,3 +1,20 @@
+## 0.6.0
+
+- Resolving sends the link in the body, never in the request URL: `POST /v1/public/resolve`
+  without a query string, with `Content-Type: application/json` and the JSON object
+  `{"url": "<lookup>"}`. Before, the lookup was the `url` query parameter of a `GET`. A link's
+  path can hold a secret (a gallery's access token, say), and request URLs end up in proxy and
+  platform logs; request bodies do not.
+- The lookup itself is unchanged: the host, the path, the values of the `parameterLinks` keys and
+  the `utm_*` values, never the rest of the query or the fragment. So are the timeout, the
+  retries, how 200, 404, other 4xx, 5xx and network errors map to results, and the deferred-link
+  and `app_open` requests. There is no fallback to `GET`.
+- Needs the Strybok API of 2026-11-30 or later, which accepts both forms; api.strybok.com has it.
+  Older versions keep sending the `GET`, which it still answers.
+- No change to the public API.
+- Covered by `flutter test` with a mock HTTP client only. Never run on a device or against the
+  production API.
+
 ## 0.5.0
 
 - Deferred links of links without an API call (decision 0045). The server now restores path

@@ -5,7 +5,7 @@ The `strybok` package receives verified HTTPS links through the
 route a link stands for, and hands your app each link exactly once.
 
 > **Status:** early release (0.x), published on [pub.dev](https://pub.dev/packages/strybok). This
-> guide describes 0.5.0, which may be newer than the version on pub.dev.
+> guide describes 0.6.0, which may be newer than the version on pub.dev.
 > Covered by unit and widget tests; not yet verified on physical devices
 > (see the [manual test plan](./manual-test-plan.md)).
 >
@@ -38,7 +38,7 @@ Or add it to `pubspec.yaml` yourself:
 
 ```yaml
 dependencies:
-  strybok: ^0.5.0
+  strybok: ^0.6.0
 ```
 
 The source is at [github.com/strybok/strybok-flutter](https://github.com/strybok/strybok-flutter).

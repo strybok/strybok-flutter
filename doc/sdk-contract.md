@@ -138,7 +138,8 @@ link may name is the server's business: a URL that passes these rules but is no 
   byte outside `A–Z a–z 0–9 - . _ ~` as `%XX` with upper-case hexadecimal digits (so a space is
   `%20` and `+` is `%2B`). Payload keys and campaign values never need encoding. The pairs are
   joined with `&`: payload pairs first, then the campaign pairs; with no pair at all, `lookup` has
-  no `?`. `lookup` as a whole is then percent-encoded as the value of `url`, as before.
+  no `?`. `lookup` as a whole is then the value of `url` in the body (versions before decision
+  0051 percent-encoded it as the query parameter `url`).
 
 Examples, with `payloadKeys: ["id", "lang"]`:
 
@@ -208,7 +209,13 @@ pasted link is `notOurs` and nothing is sent.
 
 ## Resolving
 
-`GET {apiBaseUrl}/v1/public/resolve?url={lookup}` with `Accept: application/json`, where `lookup`
+`POST {apiBaseUrl}/v1/public/resolve` with `Content-Type: application/json`, `Accept:
+application/json` and the body `{"url": "{lookup}"}` — one key, the lookup JSON-encoded — and
+nothing of the link in the request URL: a link can carry a secret in its path, and URLs reach
+the logs of proxies and platforms where bodies do not (decision
+0051; iOS, Android and Kotlin Multiplatform 0.7.0,
+the other SDKs 0.6.0). Earlier versions send `GET {apiBaseUrl}/v1/public/resolve?url={lookup}`,
+which the server answers the same. `lookup`
 is `https://{lower-cased host}{path}` followed by the **campaign query** described below. The rest
 of the query and the fragment are **never** sent, they may hold private data. The one addition is
 the `parameterLinks` option: with it the SDK also sends the values of the query keys the app

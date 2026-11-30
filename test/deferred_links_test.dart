@@ -332,7 +332,7 @@ void main() {
       expect(request.headers['accept'], 'application/json');
       expect(
         request.body,
-        '{"platform":"android","clickId":"$clickId","packageName":"$package","sdkVersion":"0.5.0"}',
+        '{"platform":"android","clickId":"$clickId","packageName":"$package","sdkVersion":"0.6.0"}',
       );
 
       final link = links.single;
@@ -1035,7 +1035,7 @@ void main() {
       expect(request.headers['accept'], 'application/json');
       expect(
         request.body,
-        '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.5.0"}',
+        '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.6.0"}',
       );
       expect(links, hasLength(2));
       expect(links.last.uri, Uri.parse('https://$host/invite777'));
@@ -1116,7 +1116,7 @@ void main() {
         expect(await sdk(api).redeemPastedLink(text), PastedLinkResult.delivered, reason: text);
         expect(
           api.redeems.single.body,
-          '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.5.0"}',
+          '{"platform":"ios","clickId":"$clickId","bundleId":"$bundle","sdkVersion":"0.6.0"}',
         );
       }
     });
@@ -1287,7 +1287,7 @@ void main() {
       expect(
         request.body,
         '{"platform":"ios","bundleId":"$bundle","deviceFamily":"iphone","locale":"en-GB",'
-        '"sdkVersion":"0.5.0"}',
+        '"sdkVersion":"0.6.0"}',
       );
       expect(links.single.isDeferred, isTrue);
       expect(links.single.isProbabilisticMatch, isTrue);

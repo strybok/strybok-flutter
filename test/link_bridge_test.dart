@@ -21,6 +21,10 @@ http.Response ok({String route = '/invite/abc123', String linkId = 'link_1'}) =>
   200,
 );
 
+/// The lookup a resolve request sent: the `url` of its JSON body.
+String lookupOf(http.Request request) =>
+    (jsonDecode(request.body) as Map<String, Object?>)['url']! as String;
+
 /// Records requests and answers resolve calls with [onResolve].
 class Api {
   Api([this.onResolve]);
@@ -119,9 +123,10 @@ void main() {
       expect(link.uri.queryParameters['token'], 'secret');
 
       final request = api_.resolves.single;
-      expect(request.method, 'GET');
-      expect(request.url.path, '/v1/public/resolve');
-      expect(request.url.queryParameters, {'url': 'https://$host/invite777'});
+      expect(request.method, 'POST');
+      expect('${request.url}', 'https://api.example.com/v1/public/resolve');
+      expect(request.headers, {'Content-Type': 'application/json', 'Accept': 'application/json'});
+      expect(request.body, '{"url":"https://$host/invite777"}');
       expect(api_.events, isEmpty, reason: 'explicit resolution is not an app open');
     });
 
@@ -134,7 +139,44 @@ void main() {
         httpClient: api_.client,
       );
       await sdk.resolveUri(invite);
-      expect(api_.resolves.single.url.path, '/strybok/v1/public/resolve');
+      expect('${api_.resolves.single.url}', 'https://example.com/strybok/v1/public/resolve');
+    });
+
+    test('sends the link in a JSON body, never in the request URL', () async {
+      // A path can hold a secret, such as a gallery's access token, and request URLs end up in
+      // proxy and platform logs.
+      const token = 'Gx7kQ2mZ9pW4';
+      final api_ = Api();
+      final sdk = Strybok(
+        apiBaseUrl: api,
+        allowedHosts: {host},
+        parameterLinks: const ParameterLinks(payloadKeys: ['id']),
+        linkSource: FakeLinkSource(),
+        httpClient: api_.client,
+      );
+      addTearDown(sdk.dispose);
+      for (final (tapped, lookup) in [
+        ('https://$host/g/$token?id=7&x=1#top', 'https://$host/g/$token?id=7'),
+        ('https://$host/invite777?utm_source=mail', 'https://$host/invite777?utm_source=mail'),
+      ]) {
+        await sdk.resolveUrl(tapped);
+        final request = api_.resolves.removeLast();
+        final url = '${request.url}';
+        expect(url, 'https://api.example.com/v1/public/resolve', reason: tapped);
+        expect(request.url.hasQuery, isFalse, reason: tapped);
+        expect(url, isNot(contains('?')), reason: tapped);
+        for (final part in [host, token, 'invite777', lookup, Uri.encodeComponent(lookup)]) {
+          expect(url, isNot(contains(part)), reason: '$tapped: $part');
+        }
+        expect(request.method, 'POST', reason: tapped);
+        expect(request.headers, {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        }, reason: tapped);
+        expect(request.body, '{"url":"$lookup"}', reason: tapped);
+        expect(jsonDecode(request.body), {'url': lookup}, reason: tapped);
+      }
+      expect(api_.resolves, isEmpty);
     });
 
     test('404 becomes LinkNotFoundException and is not retried', () async {
@@ -288,7 +330,7 @@ void main() {
   group('running app', () {
     test('delivers each foreground link exactly once', () async {
       final api_ = Api((request) {
-        final slug = Uri.parse(request.url.queryParameters['url']!).path.substring(1);
+        final slug = Uri.parse(lookupOf(request)).path.substring(1);
         return ok(route: '/p/$slug', linkId: 'link_$slug');
       });
       final source = FakeLinkSource();

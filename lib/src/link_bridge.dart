@@ -15,7 +15,7 @@ import 'parameter_links.dart';
 import 'resolved_deep_link.dart';
 
 /// Version reported with analytics events.
-const String strybokSdkVersion = '0.5.0';
+const String strybokSdkVersion = '0.6.0';
 
 /// Called when a received link could not be turned into a [ResolvedDeepLink].
 typedef LinkErrorHandler = void Function(StrybokException error);
@@ -101,9 +101,10 @@ class Strybok {
   final Duration timeout;
 
   /// Extra attempts after a timeout, network error or 5xx, and for [createLink]
-  /// after a `409 IDEMPOTENCY_KEY_IN_USE`. Resolving is an idempotent GET, and
-  /// every attempt of one [createLink] call sends the same `Idempotency-Key`, so
-  /// retrying is safe. Other answers (`4xx`) are never retried.
+  /// after a `409 IDEMPOTENCY_KEY_IN_USE`. Resolving only reads (it is a POST
+  /// just to keep the link out of the request URL), and every attempt of one
+  /// [createLink] call sends the same `Idempotency-Key`, so retrying is safe.
+  /// Other answers (`4xx`) are never retried.
   final int maxRetries;
 
   /// Pause before the first retry; doubles for each further retry.
@@ -318,10 +319,15 @@ class Strybok {
     if (parsed == null || lookup == null) {
       throw UnsupportedLinkException('Not a link for this app', uri: parsed);
     }
-    final endpoint = _endpoint('/v1/public/resolve', {'url': lookup});
+    // The lookup travels in the body, never in the request URL: a path can hold a secret (an
+    // access token), and request URLs end up in proxy and platform logs. Encoded once, so every
+    // retry sends exactly the same bytes.
+    final body = utf8.encode(jsonEncode({'url': lookup}));
+    final endpoint = _endpoint('/v1/public/resolve');
+    const headers = {'Content-Type': 'application/json', 'Accept': 'application/json'};
 
     final response = await _send(
-      () => _http.get(endpoint, headers: const {'Accept': 'application/json'}),
+      () => _http.post(endpoint, headers: headers, body: body),
       uri: parsed,
       timeoutMessage: 'The resolve request timed out',
     );
@@ -739,11 +745,11 @@ class Strybok {
     }
   }
 
-  Uri _endpoint(String path, [Map<String, String>? query]) {
+  Uri _endpoint(String path) {
     final base = apiBaseUrl.path.endsWith('/')
         ? apiBaseUrl.path.substring(0, apiBaseUrl.path.length - 1)
         : apiBaseUrl.path;
-    return apiBaseUrl.replace(path: '$base$path', queryParameters: query);
+    return apiBaseUrl.replace(path: '$base$path');
   }
 
   void _checkNotDisposed() {

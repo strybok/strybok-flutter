@@ -20,9 +20,21 @@ http.Response resolved([Map<String, Object?> extra = const {}]) => http.Response
   200,
 );
 
-/// The resolve request for [lookup], built the way the SDK always built it.
-String resolveUrlFor(String lookup) =>
-    '${api.replace(path: '/v1/public/resolve', queryParameters: {'url': lookup})}';
+/// The lookup a resolve request sent: the `url` of its JSON body.
+String lookupOf(http.Request request) =>
+    (jsonDecode(request.body) as Map<String, Object?>)['url']! as String;
+
+/// [request] is the resolve request for [lookup]: a POST without a query, whose JSON body holds
+/// the lookup and nothing else.
+void expectResolveRequest(http.Request request, String lookup, {String? reason}) {
+  expect(request.method, 'POST', reason: reason);
+  expect('${request.url}', 'https://api.example.com/v1/public/resolve', reason: reason);
+  expect(request.headers, {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+  }, reason: reason);
+  expect(request.body, jsonEncode({'url': lookup}), reason: reason);
+}
 
 /// Records requests and answers resolve calls with [onResolve].
 class Api {
@@ -196,14 +208,9 @@ void main() {
 
       expect(link.uri, tapped);
       final request = api_.resolves.single;
-      expect(request.url.queryParameters, {
-        'url': 'https://myapp.strybok.link/invite777?utm_source=instagram',
-      });
-      expect(
-        '${request.url}',
-        'https://api.example.com/v1/public/resolve'
-            '?url=https%3A%2F%2Fmyapp.strybok.link%2Finvite777%3Futm_source%3Dinstagram',
-      );
+      expect(lookupOf(request), 'https://myapp.strybok.link/invite777?utm_source=instagram');
+      expect(request.body, '{"url":"https://myapp.strybok.link/invite777?utm_source=instagram"}');
+      expect('${request.url}', 'https://api.example.com/v1/public/resolve');
     });
 
     test('sends all five values in the fixed order and nothing else of the URL', () async {
@@ -215,15 +222,13 @@ void main() {
         ),
       );
       final request = api_.resolves.single;
-      expect(
-        '${request.url}',
-        resolveUrlFor(
-          '$invite?utm_source=instagram&utm_medium=social'
-          '&utm_campaign=spring_sale&utm_term=shoes&utm_content=banner',
-        ),
+      expectResolveRequest(
+        request,
+        '$invite?utm_source=instagram&utm_medium=social'
+        '&utm_campaign=spring_sale&utm_term=shoes&utm_content=banner',
       );
-      // One query parameter only: the campaign values travel inside `url`, encoded.
-      expect(request.url.queryParameters.keys, ['url']);
+      // One key only: the campaign values travel inside `url`.
+      expect((jsonDecode(request.body) as Map<String, Object?>).keys, ['url']);
       for (final leaked in [
         'secret',
         'token',
@@ -234,6 +239,7 @@ void main() {
         'utm_id',
         'private',
       ]) {
+        expect(request.body, isNot(contains(leaked)), reason: leaked);
         expect('${request.url}', isNot(contains(leaked)), reason: leaked);
       }
     });
@@ -255,18 +261,14 @@ void main() {
       for (final MapEntry(key: query, value: sent) in cases.entries) {
         final api_ = Api();
         await bridge(api_).resolveUri(Uri.parse('$invite?$query'));
-        expect('${api_.resolves.single.url}', resolveUrlFor('$invite$sent'), reason: query);
+        expectResolveRequest(api_.resolves.single, '$invite$sent', reason: query);
       }
     });
 
-    test('sends exactly the earlier request when no campaign value is left', () async {
-      // What versions before 0.3.0 built.
+    test('sends exactly the earlier lookup when no campaign value is left', () async {
+      // What versions before 0.3.0 looked up.
       final lookup = Uri(scheme: 'https', host: host, path: '/invite777');
-      final before = api.replace(path: '/v1/public/resolve', queryParameters: {'url': '$lookup'});
-      expect(
-        '$before',
-        'https://api.example.com/v1/public/resolve?url=https%3A%2F%2F$host%2Finvite777',
-      );
+      expect('$lookup', 'https://$host/invite777');
       for (final suffix in [
         '',
         '?',
@@ -278,12 +280,7 @@ void main() {
       ]) {
         final api_ = Api();
         await bridge(api_).resolveUri(Uri.parse('$invite$suffix'));
-        final request = api_.resolves.single;
-        expect(request.url, before, reason: suffix);
-        expect('${request.url}', '$before', reason: suffix);
-        expect(request.method, 'GET', reason: suffix);
-        expect(request.headers, {'Accept': 'application/json'}, reason: suffix);
-        expect(request.body, isEmpty, reason: suffix);
+        expectResolveRequest(api_.resolves.single, '$lookup', reason: suffix);
       }
     });
 
@@ -293,10 +290,7 @@ void main() {
       await bridge(api_).resolveUri(Uri.parse('$invite?utm_source=instagram&x=1'));
       expect(api_.resolves, hasLength(3));
       for (final request in api_.resolves) {
-        expect('${request.url}', resolveUrlFor('$invite?utm_source=instagram'));
-        expect(request.method, 'GET');
-        expect(request.headers, {'Accept': 'application/json'});
-        expect(request.body, isEmpty);
+        expectResolveRequest(request, '$invite?utm_source=instagram');
       }
     });
 
@@ -550,7 +544,7 @@ void main() {
   group('duplicates and campaign queries', () {
     test('the same slug with different campaign values is two links', () async {
       final api_ = Api((request) {
-        final lookup = request.url.queryParameters['url']!;
+        final lookup = lookupOf(request);
         final source = lookup.contains('utm_source=') ? lookup.split('utm_source=')[1] : 'none';
         return resolved({
           'campaign': {'source': source},
@@ -604,7 +598,7 @@ void main() {
           '$invite?x=2&utm_source=instagram',
         ]),
       );
-      expect(api_.resolves.map((request) => '${request.url}').toSet(), hasLength(1));
+      expect(api_.resolves.map(lookupOf).toSet(), {'$invite?utm_source=instagram'});
       expect(api_.eventRequests, hasLength(3));
     });
 

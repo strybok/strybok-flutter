@@ -20,7 +20,10 @@ class FakeApi {
   late final client = MockClient((request) async {
     if (request.url.path == '/v1/public/events') return http.Response('', 202);
     resolveCalls++;
-    final slug = Uri.parse(request.url.queryParameters['url']!).path.substring(1);
+    // Since SDK 0.6.0 the link is in the body of a POST, never in the request URL.
+    final slug = Uri.parse(
+      (jsonDecode(request.body) as Map<String, Object?>)['url']! as String,
+    ).path.substring(1);
     final route = routes[slug];
     if (route == null) return http.Response('{}', 404);
     return http.Response(

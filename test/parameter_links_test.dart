@@ -37,9 +37,21 @@ ParameterLinks? optionOf(Object? json) => json == null
         ],
       );
 
-/// The resolve request for [lookup], with `url` encoded the way the SDK always encoded it.
-String resolveUrlFor(String lookup) =>
-    '${api.replace(path: '/v1/public/resolve', queryParameters: {'url': lookup})}';
+/// The lookup a resolve request sent: the `url` of its JSON body.
+String lookupOf(http.Request request) =>
+    (jsonDecode(request.body) as Map<String, Object?>)['url']! as String;
+
+/// [request] is the resolve request for [lookup]: a POST without a query, whose JSON body holds
+/// the lookup and nothing else.
+void expectResolveRequest(http.Request request, String lookup, {String? reason}) {
+  expect(request.method, 'POST', reason: reason);
+  expect('${request.url}', 'https://api.example.com/v1/public/resolve', reason: reason);
+  expect(request.headers, {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+  }, reason: reason);
+  expect(request.body, jsonEncode({'url': lookup}), reason: reason);
+}
 
 http.Response resolved([Map<String, Object?> extra = const {}]) => http.Response(
   jsonEncode({
@@ -182,12 +194,7 @@ void main() {
           expect(link.uri, Uri.parse(url), reason: 'the link keeps the URL as received');
           expect((await launch.getInitialLink())?.uri, Uri.parse(url));
           for (final recorded in [launchApi, runningApi, manualApi]) {
-            final request = recorded.resolves.single;
-            expect('${request.url}', resolveUrlFor(lookup));
-            expect(request.url.queryParameters, {'url': lookup});
-            expect(request.method, 'GET');
-            expect(request.headers, {'Accept': 'application/json'});
-            expect(request.body, isEmpty);
+            expectResolveRequest(recorded.resolves.single, lookup);
           }
         }
         expect(errors, isEmpty);
@@ -251,7 +258,7 @@ void main() {
       final instance = sdk(api_, parameterLinks: ParameterLinks(payloadKeys: list));
       list.add('lang');
       await instance.resolveUrl('https://$host/p/1?id=7&lang=uk');
-      expect(api_.resolves.single.url.queryParameters, {'url': 'https://$host/p/1?id=7'});
+      expect(lookupOf(api_.resolves.single), 'https://$host/p/1?id=7');
     });
 
     test('ParameterLinks is a value', () {
@@ -287,9 +294,7 @@ void main() {
       source.emitString(tapped);
       await settle();
 
-      expect(api_.resolves.single.url.queryParameters, {
-        'url': 'https://$host/Product/42/?id=8&lang=uk',
-      });
+      expect(lookupOf(api_.resolves.single), 'https://$host/Product/42/?id=8&lang=uk');
       final link = received.single;
       expect(link.routePath, '/product/42');
       expect(link.payload, {'id': '7'});
@@ -336,7 +341,7 @@ void main() {
       );
       expect(event['linkId'], 'plk_firebase');
       expect(event['type'], 'app_open');
-      expect(event['sdkVersion'], '0.5.0');
+      expect(event['sdkVersion'], '0.6.0');
       expect(event['campaign'], {'source': 'mail'});
     });
 
@@ -374,7 +379,7 @@ void main() {
       source.emitString('https://$host/product/42?id=7&x=1');
       await settle();
       expect(received, hasLength(2));
-      expect(api_.resolves.map((request) => '${request.url}').toSet(), hasLength(1));
+      expect(api_.resolves.map(lookupOf).toSet(), {'https://$host/product/42?id=7'});
     });
 
     test('a link source with parsed URIs only is read as Uri.parse left the link', () async {
@@ -388,10 +393,7 @@ void main() {
       // Uri.parse removed the dot segments: the SDK sees /b.
       source.controller.add(Uri.parse('https://$host/a/../b'));
       await settle();
-      expect(api_.resolves.map((request) => request.url.queryParameters['url']), [
-        'https://$host/product/42?id=7',
-        'https://$host/b',
-      ]);
+      expect(api_.resolves.map(lookupOf), ['https://$host/product/42?id=7', 'https://$host/b']);
       expect(received, hasLength(2));
       await source.controller.close();
     });
@@ -407,13 +409,13 @@ void main() {
 
       final link = await instance.resolveUri(Uri.parse('https://$host/product/42?lang=uk&x=1'));
       expect(link.uri, Uri.parse('https://$host/product/42?lang=uk&x=1'));
-      expect(api_.resolves.single.url.queryParameters, {'url': 'https://$host/product/42?lang=uk'});
+      expect(lookupOf(api_.resolves.single), 'https://$host/product/42?lang=uk');
     });
 
     test('a slug that is also a reserved directory name stays a slug', () async {
       final api_ = Api();
       await sdk(api_).resolveUrl('https://$host/_strybok?id=7');
-      expect(api_.resolves.single.url.queryParameters, {'url': 'https://$host/_strybok?id=7'});
+      expect(lookupOf(api_.resolves.single), 'https://$host/_strybok?id=7');
     });
   });
 
@@ -431,8 +433,7 @@ void main() {
         await instance.initialize();
         source.emitString(tapped);
         await settle();
-        expect(api_.resolves.single.url.queryParameters, {'url': lookup}, reason: tapped);
-        expect('${api_.resolves.single.url}', resolveUrlFor(lookup), reason: tapped);
+        expectResolveRequest(api_.resolves.single, lookup, reason: tapped);
       }
     });
 
@@ -581,7 +582,7 @@ void main() {
           expect(
             api_.redeems.single.body,
             '{"platform":"ios","clickId":"$clickId","bundleId":"com.example.App",'
-            '"sdkVersion":"0.5.0"}',
+            '"sdkVersion":"0.6.0"}',
             reason: pasted,
           );
           expectDelivered(received, url);
@@ -729,7 +730,7 @@ void main() {
       }.entries) {
         final api_ = Api();
         await sdk(api_).resolveUrl(tapped);
-        expect(api_.resolves.single.url.queryParameters, {'url': lookup}, reason: tapped);
+        expect(lookupOf(api_.resolves.single), lookup, reason: tapped);
       }
     });
   });
